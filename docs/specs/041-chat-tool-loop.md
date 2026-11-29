@@ -3,26 +3,28 @@
 > **Status**: enabled (2026-11-05) — 默认开启，仅笔记检索意图触发；普通问答保持流式
 > **Related**: [spec 014](./014-tool-calling-protocol.md) · [spec 039](./039-agent-workflow-first.md) · [ADR-0012](../adr/0012-tool-calling-protocol.md) · [spec 044](./044-rag-recall-and-evidence-quality.md)
 > **Code**: `agents/src/main/ets/conversation/ConversationWorkflow.ets` · `ConversationWorkflowPorts.ets` · `ConversationToolReplyFlags.ets` · `common/src/main/ets/tools/ToolLoop.ets`
-> **Verified by**: `node scripts/agent-gate/index.mjs`；默认关闭，无真机行为变更
+> **Verified by**: `node scripts/agent-gate/index.mjs`；历史端测记录见 §6
 
-## 1. 目标
+> **阅读顺序**：§1–4 是初版设计记录，不是当前运行契约。现行 App 路由见 §5，传输方式见 §6，停止与重取边界见 §7。
+
+## 1. 初版目标（历史）
 
 把已有的 `ToolLoop`（`ToolCallingWorkflow`）接入 conversation workflow，为后续「聊天中查询本机笔记」留出唯一入口；先默认关闭，保证现有 `ReplyService` 行为不变。
 
-## 2. 接线
+## 2. 初版接线（历史）
 
 - `ConversationToolReplyFlags.CHAT_TOOL_REPLY_ENABLED = false`。
 - 开启时：`save_reply_input` 的 text 请求进入 `tool_reply` 节点；该节点用 `ToolLoop + ToolCatalog.createReadOnlyRegistry()` 走 JSON 工具循环，非流式。
 - 关闭时：图里不添加 `tool_reply`，`complete_reply` / `stream_reply` 路径与原来一致。
 - `ConversationToolReplyAdapter` 复用 `IntentClassifier.buildReplyMessages`，与 `ReplyService` 共用同一套系统提示和消息形状。
 
-## 3. 非目标
+## 3. 初版非目标（历史）
 
 - 不做流式工具循环（`ToolLoop` 只支持 JSON 路径）。
 - 不加写工具；只读目录来自 `ToolCatalog.createReadOnlyRegistry()`。
 - 不改变默认 UX、不改变 A2A、不改变 `ReplyService` 的既有路径。
 
-## 4. 开启前验收
+## 4. 初次开启前的验收要求（历史）
 
 - 真机聊天能触发 `note_query` / `note_query_rag` 并正确展示结果；
 - 工具循环不突破首字 / 总时延预算；
@@ -51,7 +53,7 @@
 - `LlmClient.callStreamInternal`：按 index 拼接 `id/name/arguments`，流结束后返回 `LlmCallResult.toolCalls`。
 - `ToolCallingStreamingWorkflow`：每轮走 SSE；有 `toolCalls` 就执行并回喂，否则返回最终回答（已逐字送出）。
 - `ToolExecutionGuard` / `ToolResultBudget` 抽成共享模块，JSON 与流式两条路径共用。
-- `tool_reply` 节点改走 `handleStream(..., true)`；证据脚注、引用校验、重连回退保持不变。
+- App 的 `tool_reply` 只走 `handleStream(..., true)` → `ConversationToolAdapter.stream` → `ToolLoop.runStreaming`。普通非流式回复仍走 `replyPort.complete`；公共 JSON 入口 `ToolLoop.run` 保留给调试和其他调用方。流式重取遵守 §7 的停止边界。
 
 真机对比（2026-11-05，设备 `3XTYD24C16203663`）：
 

@@ -33,9 +33,7 @@ export class ToolCallingWorkflow {
       control: control,
       messages: messages.slice(0),
       definitions: this.registry.listDefinitions(),
-      maxSteps: maxSteps,
       stepCount: 0,
-      currentStep: 'START',
     };
     if (options !== undefined && options.callOptions !== undefined) {
       initial.callOptions = options.callOptions;

@@ -24,7 +24,7 @@
  *   clearImagePreview() : 清除待发图片
  *   setBusy(v)          : 由 service.setBusy 回调驱动
  *   send()              : 推送 user msg + 调 service captureReply/realReplyStream
- *   stop()              : 停止当前响应 (TODO: 接 service.cancelReply)
+ *   stop()              : 通过 service.cancelSessionRun 停止当前会话的响应
  *
  * 依赖注入:
  *   bind(service, resolveActiveSessionId, ensureActiveSession): 延迟绑定 (loadHistory 阶段调用)

@@ -16,9 +16,7 @@ export interface ToolCallingState {
   definitions: LlmToolDefinition[];
   callOptions?: LlmCallOptions;
   control: ToolLoopControl;
-  maxSteps: number;
   stepCount: number;
-  currentStep: ToolCallingStep;
   lastResult?: LlmCallResult;
   toolCalls?: LlmToolCall[];
 }

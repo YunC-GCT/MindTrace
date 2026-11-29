@@ -29,7 +29,6 @@ import {
   StateGraph,
 } from 'common';
 import { ReplyContext } from '../chat/IntentClassifier';
-import type { TextIntent } from '../chat/IntentClassifier';
 import { AppIntentRouter } from '../chat/AppIntentRouter';
 import type { AppIntentDecision } from '../chat/AppIntentRules';
 import {
@@ -40,30 +39,22 @@ import {
   ChatMessageOrigin,
   ChatMessageOutcome,
 } from './ConversationState';
-import { ConversationMessageEvent, ConversationWorkflowCallbacks } from './ConversationTypes';
+import { ConversationWorkflowCallbacks } from './ConversationTypes';
 import { ConversationToolReplyFlags } from './ConversationToolReplyFlags';
-import { applyEvidenceToAnswer, evidenceFooter, matchesFallbackShape } from './ConversationFormatting';
-import type { StreamReplyResult } from '../chat/ReplyService';
-import { streamErrorText } from '../chat/StreamErrorText';
 import {
   NoteDraftReadyEvent,
-  NoteContextClarification,
   NoteGenerationProgressEvent,
   NoteGenerationProgressSink,
-  NoteGenerationRoute,
   NoteGenerationRun,
-  SourceFragment,
-  sourceFingerprint,
 } from 'common';
-import type { NoteSuggestion, StreamEvent } from 'common';
+import type { NoteSuggestion } from 'common';
 import { NoteEvidenceContext } from 'common';
 import { evidencePolicyFor } from 'common';
 import type { EvidencePolicy, NoteEvidenceOptions } from 'common';
 import { NoteGenerationContextResult } from 'common';
-import type { NoteEvidencePort, NoteEvidenceStreamFilterPort } from 'common';
+import type { NoteEvidencePort } from 'common';
 import type { IConversationDraftServicePort, IConversationMemoryServicePort } from './ConversationServicePorts';
-import { NoteReviewAnswer } from 'common';
-import type { NoteReviewFinalization, NoteReviewPlan, NoteReviewPort } from 'common';
+import type { NoteReviewPlan, NoteReviewPort } from 'common';
 import { ConversationRunRef } from 'common';
 import { requireConversationRunRef } from 'common';
 import { CancellationToken } from 'common';
@@ -93,18 +84,6 @@ import {
 } from './ConversationWorkflowPorts';
 
 const workflowLog: Logger = new Logger('ConversationWorkflow');
-
-/** 触发 recoverStreamReply 的路径: empty=流正常但内容为空; interrupted=有部分内容后断流; throw=stream 抛异常 */
-/**
- * StreamTiming 观测口径 (与 @ship 的指标表契约对齐, 仅观测不改业务):
- *   - path=text|ocr|recover
- *   - usedFallback=true|false|unknown —— unknown 表示拿不到 streamResult 或 complete() 无标记,
- *     聚合时必须单列一档, 不允许并入 false (否则"未降级"组里躺着没测过的样本)
- *   - text/ocr: firstChunkMs totalMs chars outcome interrupted
- *   - recover : recoverMs (不带 firstChunkMs/totalMs —— 同一数值挂两个名字必被误聚合)
- *   - sessionId/runId 取自已存在的 ConversationRunRef, 供 @ship 按会话聚合
- *   - 失败时 firstChunkMs=-1 (0 是合法首字延迟, 不能当哨兵)
- */
 
 export class ConversationWorkflow implements IConversationDraftWorkflowHost, IConversationMemoryProjectionHost, IConversationNodeHost {
   private cbs: ConversationWorkflowCallbacks;
@@ -159,8 +138,6 @@ export class ConversationWorkflow implements IConversationDraftWorkflowHost, ICo
   rawErrorMessage(error: Object): string { return ConversationWorkflow.rawErrorMessage(error); }
 
   errorCodeOf(error: Object): number { return ConversationWorkflow.errorCode(error); }
-
-  userFacingError(error: Object): string { return ConversationWorkflow.userFacingWorkflowError(error); }
 
   failureOutcome(error: Object): ChatMessageOutcome { return ConversationWorkflow.failureOutcome(error); }
 
@@ -615,11 +592,6 @@ export class ConversationWorkflow implements IConversationDraftWorkflowHost, ICo
     return next;
   }
 
-  /**
-   * 流式回复 — 基于 DeepSeek SSE,逐 token 实时推送 UI
-   * ReplyService.stream() 在流无正文或非传输错误时执行非流式回退
-   */
-
   private noteGenerationProgressSink(ref: ConversationRunRef): NoteGenerationProgressSink {
     return (event: NoteGenerationProgressEvent): void => {
       this.cbs.onNoteGenerationProgress(ref, event);
@@ -663,27 +635,6 @@ export class ConversationWorkflow implements IConversationDraftWorkflowHost, ICo
     }
   }
 
-  /**
-   * 流式调用的耗时观测 (StreamTiming)。
-   *
-   * 只写日志, 不参与任何业务分支 —— 唯一目的是让 @ship 的指标表能按 key=value 解析。
-   * 一律走 workflowLog (DOMAIN 0x0001 / TAG 'MindTrace'), 不再用 console.*,
-   * 因为 console 最终落到 hilog 的哪个 tag 在真机上未验证, 抓不到就没有"未测"以外的状态。
-   * interrupted 是附加维度: outcome=error 的行按约定不进延迟分布, 但 interrupted 且
-   * firstChunkMs>=0 的样本本身是有效首字延迟, 聚合时可按 interrupted 单独取回。
-   */
-  /**
-   * 断流恢复 (非流式单次 complete) 的耗时观测。
-   *
-   * recoverMs = 调用发起 → Promise 落定 (resolve 或 reject 都要出这条)。
-   * complete() 只返回 string, 没有 usedFallback 标记 (见 matchesFallbackShape 注释),
-   * 所以这一路恒为 usedFallback=unknown, 不写 false 冒充"未降级"。
-   * 不带 firstChunkMs / totalMs: 单次请求一次落定, 同一数值挂三个名字必被误聚合。
-   */
-  /**
-   * 断流后自动降级重取一次: 保留已得内容, 成功替换并标注重连; 失败保留部分内容并追加中文错误。
-   * reason 区分触发路径 (empty / interrupted / throw), 真机日志用它区分"空回复"与"真断流"。
-   */
   cancellationToken(ref: ConversationRunRef): CancellationToken | undefined {
     return this.runs.token(ref);
   }

@@ -59,9 +59,7 @@ export class ExecuteToolsNode {
       control: input.control,
       messages: messages,
       definitions: input.definitions,
-      maxSteps: input.maxSteps,
       stepCount: input.stepCount,
-      currentStep: 'execute_tools',
     };
     if (input.callOptions !== undefined) {
       next.callOptions = input.callOptions;

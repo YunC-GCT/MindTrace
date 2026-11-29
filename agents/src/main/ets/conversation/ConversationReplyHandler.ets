@@ -34,7 +34,6 @@ import type { CancellationToken } from 'common';
 import type { ReplyContext } from '../chat/IntentClassifier';
 import type { StreamReplyResult } from '../chat/ReplyService';
 import type { IConversationNodeHost } from './ConversationNodeHost';
-import type { IConversationToolPort } from './ConversationWorkflowPorts';
 import type { ConversationMessageEvent } from './ConversationTypes';
 import { SettledReplyError } from './ConversationState';
 import type { ChatMessageOrigin, ChatMessageOutcome } from './ConversationState';
@@ -82,7 +81,6 @@ export class ConversationReplyHandler {
     userContent: string,
     evidence: NoteEvidenceContext | undefined,
     reviewPlan: NoteReviewPlan | undefined,
-    useTools: boolean = false,
   ): Promise<void> {
     if (reviewPlan !== undefined && reviewPlan.kind !== 'none') {
       await this.host.reviewHandler().handleComplete(ref, memoryContext, learnerProfileContext, reviewPlan);
@@ -95,21 +93,7 @@ export class ConversationReplyHandler {
       }
       this.host.setStep(ref, 'reply_model_call');
       const replyContext: ReplyContext = this.host.createReplyContext(memoryContext, learnerProfileContext, userContent, evidence);
-      const toolReply: IConversationToolPort | undefined = this.host.toolReplyPort();
-      let reply: string = '';
-      if (useTools && toolReply !== undefined) {
-        try {
-          reply = await toolReply.complete(replyContext, this.host.cancellationToken(ref));
-        } catch (toolError) {
-          checkRetryAllowed(toolError);
-          this.host.ensureNotCancelled(ref);
-          // 工具循环失败不阻断回答：退回普通回复，行为与未开启工具时一致。
-          replyLog.warn('[ToolReply] fallback to plain reply: ' + this.host.errorMessage(toolError));
-          reply = await this.host.replyPort().complete(replyContext, this.host.cancellationToken(ref));
-        }
-      } else {
-        reply = await this.host.replyPort().complete(replyContext, this.host.cancellationToken(ref));
-      }
+      const reply: string = await this.host.replyPort().complete(replyContext, this.host.cancellationToken(ref));
       this.host.ensureNotCancelled(ref);
       await this.host.addAiMessage(ref, applyEvidenceToAnswer(this.host.evidencePort(), evidence, reply));
       await this.host.safeUpdateLearnerProfileIfNeeded(ref);

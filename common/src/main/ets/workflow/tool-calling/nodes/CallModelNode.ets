@@ -26,9 +26,7 @@ export class CallModelNode {
       control: input.control,
       messages: input.messages,
       definitions: input.definitions,
-      maxSteps: input.maxSteps,
       stepCount: input.stepCount + 1,
-      currentStep: 'call_model',
       lastResult: result,
       toolCalls: result.toolCalls ?? [],
     };

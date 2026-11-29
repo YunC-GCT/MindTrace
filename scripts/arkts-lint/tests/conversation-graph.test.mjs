@@ -29,18 +29,18 @@ function steps(state) {
 
 // ── A. 图装配 ─────────────────────────────────────────────
 
-test('图装配：默认关闭工具回复，不含 tool_reply 节点', () => {
+test('图装配：关闭工具回复时不含 tool_reply 节点', () => {
   const { graph } = createWorkflow();
   assert.ok(graph.nodes.classify_intent, '缺少 classify_intent');
   assert.ok(graph.nodes.complete_reply, '缺少 complete_reply');
   assert.ok(graph.nodes.stream_reply, '缺少 stream_reply');
-  assert.equal(graph.nodes.tool_reply, undefined, '工具回复默认应关闭');
+  assert.equal(graph.nodes.tool_reply, undefined, '关闭时不应装配工具节点');
 });
 
 test('图装配：开启工具回复后加入 tool_reply 并接到 END', () => {
   const { graph } = createWorkflow({
     toolReplyEnabled: true,
-    ports: { toolReply: { isEnabled: () => true, complete: async () => '工具回答' } },
+    ports: { toolReply: { isEnabled: () => true, stream: async () => ({ content: '工具回答', interrupted: false, usedFallback: false }) } },
   });
   assert.ok(graph.nodes.tool_reply, '开启后应有 tool_reply 节点');
   assert.equal(graph.edges.tool_reply, 'END');
@@ -55,10 +55,6 @@ test('工具意图闸门：笔记检索走 tool_reply，普通问答保持流式
     ports: {
       toolReply: {
         isEnabled: () => true,
-        complete: async () => {
-          toolCalls += 1;
-          return '工具回答';
-        },
         stream: async (_ctx, sink) => {
           toolCalls += 1;
           sink({ type: 'text', delta: '工具回答' });
@@ -340,3 +336,18 @@ for (const [reason, expected] of [['DEADLINE_EXCEEDED', 'failed'], ['CANCELLED',
     assert.ok(!saved.some(([message]) => message.role === 'assistant'));
   });
 }
+
+// App 工具端口只走流式；普通传输异常仍能经普通非流式回复重取一次。
+test('工具流传输失败：只重取一次，成功后仍在原消息收尾', async () => {
+  const calls = [];
+  const { workflow, state } = createWorkflow({ toolReplyEnabled: true, ports: {
+    toolReply: { isEnabled: () => true, stream: async () => { calls.push('tool.stream'); throw Error('connection reset'); } },
+    reply: { complete: async () => { calls.push('reply.complete'); return '恢复的答案'; } },
+  } });
+  await workflow.run(TEXT_COMPLETE, createRunRef());
+  assert.deepEqual(calls, ['tool.stream', 'reply.complete']);
+  const ids = state.events.filter(e => e.type === 'add-empty').map(e => e.id);
+  assert.equal(ids.length, 1);
+  assert.deepEqual(state.events.filter(e => e.type === 'finish-msg').map(e => [e.id, e.outcome]), [[ids[0], 'completed']]);
+  assert.ok(state.events.some(e => e.id === ids[0] && e.event?.content?.includes('恢复的答案') && e.event.content.includes('已重连')));
+});
