@@ -18,6 +18,7 @@ import type {
   NoteEvidenceSearchPort,
   NoteReadPort,
 } from 'common';
+import { locateRagPassage } from './RagPassageLocator';
 import { RagHit, RagRetrievalService } from './RagRetrievalService';
 import type { VectorChunkMatch, VectorHit } from './NoteVectorIndex';
 
@@ -70,7 +71,7 @@ export class RagNoteEvidenceSearch implements NoteEvidenceSearchPort {
     if (!result.ok) {
       throw new Error('note_query_rag failed: ' + result.content);
     }
-    return RagNoteEvidenceSearch.parseHits(result.content);
+    return await this.locateToolHits(query, RagNoteEvidenceSearch.parseHits(result.content));
   }
 
   /**
@@ -129,9 +130,10 @@ export class RagNoteEvidenceSearch implements NoteEvidenceSearchPort {
       // 位置 ID 会在编辑后复用；只接受同版本回取正文中的原文。
       const match: VectorHit | undefined = hit.vectorMatch;
       const located: boolean = match !== undefined && RagNoteEvidenceSearch.matchesVersion(match, row);
-      const fallback: string = located ? '' : RagNoteEvidenceSearch.buildExcerpt(row.content, row.summary);
+      const passage = located ? undefined : locateRagPassage(row.content, hit.lexicalTerms, hit.mathSignature);
+      const fallback: string = !located && passage === undefined ? RagNoteEvidenceSearch.buildExcerpt(row.content, row.summary) : '';
       const excerpt: string = located && match !== undefined ? match.chunkText
-        : (fallback.length > 0 ? UNLOCATED_EXCERPT_LABEL + fallback : '');
+        : (passage !== undefined ? passage.text : (fallback.length > 0 ? UNLOCATED_EXCERPT_LABEL + fallback : ''));
       if (excerpt.length === 0) {
         continue;
       }
@@ -154,7 +156,7 @@ export class RagNoteEvidenceSearch implements NoteEvidenceSearchPort {
         summary: row.summary,
         role: 'hit',
         score: hit.score === undefined ? 0 : hit.score,
-        matchedFields: located ? ['chunk'] : ['content'],
+        matchedFields: located ? ['chunk'] : [passage !== undefined ? passage.field : 'content'],
         subject: row.subject,
         chapter: row.chapter,
       });
@@ -220,6 +222,35 @@ export class RagNoteEvidenceSearch implements NoteEvidenceSearchPort {
         resolve(rows);
       });
     });
+  }
+
+  /** 工具返回的是归一化摘录；有读端口时重新核对当前原文。无法读取则仅保留已标记的快照。 */
+  private async locateToolHits(query: string, hits: NoteEvidenceCandidate[]): Promise<NoteEvidenceCandidate[]> {
+    if (hits.length === 0 || this.readPort === undefined) {
+      return hits;
+    }
+    let rows: NoteDetail[] = [];
+    try {
+      rows = await this.readPort.listByIds(hits.map((hit: NoteEvidenceCandidate): string => hit.noteId));
+    } catch (error) {
+      return hits;
+    }
+    const verified: NoteEvidenceCandidate[] = [];
+    for (const hit of hits) {
+      const row = rows.find((detail: NoteDetail): boolean => detail.id === hit.noteId);
+      if (row === undefined) { continue; }
+      const passage = hit.matchedFields.includes('content') ? locateRagPassage(row.content, [query.trim()]) : undefined;
+      const fallback: string = passage === undefined ? RagNoteEvidenceSearch.buildExcerpt(row.content, row.summary) : '';
+      if (passage === undefined && fallback.length === 0) { continue; }
+      hit.version = row.version;
+      hit.title = row.title;
+      hit.subject = row.subject;
+      hit.chapter = row.chapter;
+      hit.excerpt = passage !== undefined ? passage.text : UNLOCATED_EXCERPT_LABEL + fallback;
+      if (passage !== undefined) { hit.matchedFields = [passage.field]; }
+      verified.push(hit);
+    }
+    return verified;
   }
 
   private static parseHits(content: string): NoteEvidenceCandidate[] {

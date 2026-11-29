@@ -55,6 +55,8 @@ export interface RagHit {
   chapter: string;
   score?: number;
   vectorMatch?: VectorHit;
+  lexicalTerms?: string[];
+  mathSignature?: string;
 }
 
 export interface RagFtsDiagnostic {
@@ -81,13 +83,13 @@ export class RagRetrievalService {
 
     const plan: RagQueryPlan = planRagQuery(trimmed);
     RagRetrievalService.pushChannel(channels, CHANNEL_WEIGHT_WHOLE,
-      await RagRetrievalService.runWholeQuery(store, plan, trimmed, fetchK), byId);
+      await RagRetrievalService.runWholeQuery(store, plan, trimmed, fetchK), byId, [trimmed]);
 
     // 数学签名直出：不同措辞的同一道题（「两个 21 的和」↔「计算 21 加 21」）靠签名命中。
     const signature: string = extractMathSignature(trimmed);
     if (signature.length > 0) {
       RagRetrievalService.pushChannel(channels, CHANNEL_WEIGHT_SIGNATURE,
-        await RagRetrievalService.queryBySignature(store, signature, fetchK), byId);
+        await RagRetrievalService.queryBySignature(store, signature, fetchK), byId, [], signature);
     }
 
     // 系统分词的内容词作为查询扩展；失败时沿用纯规则拆分。
@@ -103,12 +105,12 @@ export class RagRetrievalService {
     const termPlan: RagTermQueryPlan | null = termsDuplicateWhole ? null : planTermQuery(expandedTerms, fetchK);
     if (termPlan !== null) {
       RagRetrievalService.pushChannel(channels, CHANNEL_WEIGHT_TERMS,
-        await RagRetrievalService.runTermQuery(store, termPlan), byId);
+        await RagRetrievalService.runTermQuery(store, termPlan), byId, termPlan.terms);
     }
     const shortPlan: RagTermQueryPlan | null = planShortTermQuery(expandedTerms, fetchK);
     if (shortPlan !== null && !RagRetrievalService.sameTermPlan(termPlan, shortPlan)) {
       RagRetrievalService.pushChannel(channels, CHANNEL_WEIGHT_SHORT,
-        await RagRetrievalService.runTermQuery(store, shortPlan), byId);
+        await RagRetrievalService.runTermQuery(store, shortPlan), byId, shortPlan.terms);
     }
 
     if (EmbeddingRuntime.isDense()) {
@@ -122,7 +124,7 @@ export class RagRetrievalService {
           const rewritePlan: RagTermQueryPlan | null = planTermQuery(keywords, fetchK);
           if (rewritePlan !== null) {
             RagRetrievalService.pushChannel(channels, CHANNEL_WEIGHT_REWRITE,
-              await RagRetrievalService.runTermQuery(store, rewritePlan), byId);
+              await RagRetrievalService.runTermQuery(store, rewritePlan), byId, rewritePlan.terms);
             console.info('[RagRewrite] gap=' + (vectorHits[0].score - vectorHits[1].score).toFixed(3)
               + ' keywords=' + keywords.join(' '));
           }
@@ -183,7 +185,7 @@ export class RagRetrievalService {
   }
 
   private static pushChannel(channels: RrfChannel[], weight: number, hits: RagHit[],
-    byId: Map<string, RagHit>): void {
+    byId: Map<string, RagHit>, terms: string[], signature: string = ''): void {
     if (hits.length === 0) {
       return;
     }
@@ -194,9 +196,18 @@ export class RagRetrievalService {
         continue;
       }
       ids.push(unitId);
-      if (!byId.has(unitId)) {
-        byId.set(unitId, hits[i]);
+      const candidate: RagHit = byId.get(unitId) ?? hits[i];
+      const needles: string[] = candidate.lexicalTerms ?? [];
+      for (const term of terms) {
+        if (needles.indexOf(term) < 0) {
+          needles.push(term);
+        }
       }
+      candidate.lexicalTerms = needles;
+      if (signature.length > 0) {
+        candidate.mathSignature = signature;
+      }
+      byId.set(unitId, candidate);
     }
     if (ids.length > 0) {
       channels.push({ weight: weight, ids: ids });

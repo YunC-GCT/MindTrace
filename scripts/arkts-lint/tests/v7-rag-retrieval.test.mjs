@@ -95,7 +95,7 @@ test('evidence search prefers local FTS recall and falls back to note.search', (
   assert.match(evidence, /RagRetrievalService\.search\(store, query, topK\)/);
   assert.match(evidence, /private async queryHitsByFts\(/);
   assert.match(evidence, /queryLiveRows\(store, ids\)/);
-  assert.match(evidence, /matchedFields: located \? \['chunk'\] : \['content'\]/);
+  assert.match(evidence, /locateRagPassage\(row.content, hit.lexicalTerms, hit.mathSignature\)/);
   // fallback：FTS 不可用/无命中时仍走既有 note.search 工具
   assert.match(evidence, /EVIDENCE_TOOL_NAME/);
 });

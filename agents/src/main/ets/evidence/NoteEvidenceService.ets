@@ -218,9 +218,6 @@ export class NoteEvidenceService implements NoteEvidencePort {
 
   // 清洗模型正文里的虚构引用: 允许集外的 [noteId=...] 替换为未验证标记
   sanitizeAnswer(context: NoteEvidenceContext, answer: string): string {
-    if (context.citations.length === 0) {
-      return answer;
-    }
     const filter: NoteEvidenceStreamFilter = this.createStreamFilter(context);
     return filter.push(answer) + filter.flush();
   }
@@ -238,7 +235,7 @@ export class NoteEvidenceService implements NoteEvidencePort {
         NoteEvidenceService.addUniqueRef(allowed, citation.noteId, citation.version);
       }
     }
-    return new NoteEvidenceStreamFilter(allowed, false);
+    return new NoteEvidenceStreamFilter(allowed, context !== undefined);
   }
 
   createStrictStreamFilter(citations: NoteEvidenceCitation[]): NoteEvidenceStreamFilter {

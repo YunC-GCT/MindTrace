@@ -91,7 +91,7 @@ function createFixture(t, hooks = {}) {
         const { input } = JSON.parse(request.extraData);
         hooks.beforeEmbeddingResponse?.(db);
         return { responseCode: 200, result: JSON.stringify({ data: input.map((_, index) => ({
-          index, embedding: [1, 0],
+          index, embedding: hooks.embedding?.(input[index]) ?? [1, 0],
         })) }) };
       },
       destroy() {},
@@ -99,7 +99,9 @@ function createFixture(t, hooks = {}) {
   } };
   const options = { cache: new Map(), mocks: {
     '@kit.ArkData': { relationalStore: { TransactionType: { IMMEDIATE: 1 } } }, '@kit.NetworkKit': network,
-    common: { DatabaseHelper: { getStore: () => store }, LlmClient: CaptureLlm, LlmConfig: { getInstance: () => config } },
+    common: { DatabaseHelper: { getStore: () => store }, ToolCatalog: { createReadOnlyRegistry: () => ({
+      execute: async () => ({ ok: true, content: JSON.stringify({ hits: [] }) }),
+    }) }, LlmClient: CaptureLlm, LlmConfig: { getInstance: () => config } },
   } };
   Object.assign(options.mocks.common, loadNoteReviewEtsModule('common/src/main/ets/utils/QueryTerms.ets', options));
   const load = (path) => loadNoteReviewEtsModule(path, options);
@@ -107,11 +109,11 @@ function createFixture(t, hooks = {}) {
   const { NoteEvidenceService } = load('agents/src/main/ets/evidence/NoteEvidenceService.ets');
   const { LlmEvidenceJudgeAdapter } = load(`${ENTRY}LlmEvidenceJudgeAdapter.ets`);
   const service = new NoteEvidenceService(new RagNoteEvidenceSearch(), {}, undefined, new LlmEvidenceJudgeAdapter());
-  const answer = async (context) => {
+  const answer = async (context, userContent = QUERY) => {
     const { IntentClassifier } = load(`${CHAT}IntentClassifier.ets`);
     const { ReplyService } = load(`${CHAT}ReplyService.ets`);
     const classifier = new IntentClassifier({});
-    const result = await new ReplyService(classifier).stream({ userContent: QUERY, evidenceContext: context.contextText,
+    const result = await new ReplyService(classifier).stream({ userContent, evidenceContext: context.contextText,
       memoryContext: '', learnerProfileContext: '' }, () => {});
     return result.content;
   };
@@ -247,4 +249,97 @@ test('#256 同篇两段进入实际模型请求；小预算保主段，版本引
     }
     assert.deepEqual(service.formatSources(ctx).match(/\[noteId=n1 version=7\]/g), ['[noteId=n1 version=7]']);
   }
+});
+
+function setOfflineNote(db, { title = '实验笔记', body, signature = '' }) {
+  db.prepare("UPDATE knowledge_unit SET title=?, content=?, signature=? WHERE id='n1'").run(title, body, signature);
+  db.exec('DELETE FROM note_fts');
+  db.prepare("INSERT INTO note_fts VALUES (?,?,'n1','','')").run(title, body);
+}
+
+for (const [kind, query, original, signature] of [
+  ['lexical', '谱半径的定义', '谱半径是全部特征值模长的最大值。', ''],
+  ['signature', '两个二十一的和', '２个例子：21 ＋ 21 得四十二。', 'add(21,21)'],
+]) {
+  test(`#257 服务断开：${kind} 从后段取原文，不冒充向量命中`, async (t) => {
+    let attempts = 0;
+    const { db, service, answer, calls } = createFixture(t, { beforeEmbeddingResponse() { attempts++; throw Error('offline'); } });
+    setOfflineNote(db, { body: FIRST + SECOND + original, signature });
+    const ctx = await service.build(query, { graphMode: 'none' });
+    assert.ok(attempts > 0);
+    assert.equal(ctx.citations.length, 1);
+    const c = ctx.citations[0];
+    assert.deepEqual(Array.from(c.matchedFields), [kind]);
+    assert.equal(c.version, 7);
+    assert.ok(c.excerpt.includes(original));
+    assert.ok(!c.excerpt.includes('降级') && !c.excerpt.includes(FIRST.slice(0, 40)));
+    await answer(ctx, query);
+    for (const call of calls) assert.ok(call.messages.some(m => m.content.includes(c.excerpt)));
+    assert.match(service.formatSources(ctx), /\[noteId=n1 version=7\]/);
+  });
+}
+
+test('#257 未定位就显式回退：签名只在元数据、正文是另一算式', async (t) => {
+  const { db, service, calls, answer } = createFixture(t, { beforeEmbeddingResponse() { throw Error('offline'); } });
+  setOfflineNote(db, { body: '这里只记录 13 × 8 的解法。', signature: 'add(21,21)' });
+  const ctx = await service.build('两个二十一的和', { graphMode: 'none' });
+  const c = ctx.citations[0];
+  assert.equal(c.excerpt, '【降级摘录：未定位命中块】这里只记录 13 × 8 的解法。');
+  assert.deepEqual(Array.from(c.matchedFields), ['content']);
+  assert.equal(c.version, 7);
+  await answer(ctx, '两个二十一的和');
+  for (const call of calls) assert.ok(call.messages.some(m => m.content.includes(c.excerpt)));
+});
+
+test('#257 离线无候选不引用；恢复并走现有 backfillMissing 后可再定位向量块', async (t) => {
+  let offline = true;
+  let attempts = 0;
+  const { db, store, service, load, answer, calls } = createFixture(t, {
+    beforeEmbeddingResponse() { attempts++; if (offline) throw Error('offline'); },
+    embedding(text) { return text.includes(THIRD) || text.includes('蓝鹊') ? [1, 0] : [0, 1]; },
+  });
+  db.exec("DELETE FROM rag_embedding WHERE chunk_id='n1:c2'");
+  const none = await service.build('蓝鹊', { graphMode: 'none' });
+  assert.ok(attempts > 0);
+  assert.equal(none.reason, 'no-match');
+  assert.equal(none.citations.length, 0);
+  assert.equal(service.formatSources(none), '');
+  assert.doesNotMatch(service.sanitizeAnswer(none, await answer(none, '蓝鹊')), /\[noteId=n1 version=7\]/);
+  assert.ok(calls.every(c => c.stream));
+  offline = false;
+  const { NoteEmbeddingService } = load(`${ENTRY}NoteEmbeddingService.ets`);
+  assert.equal(await NoteEmbeddingService.backfillMissing(store, 1), 3);
+  const recovered = await service.build('蓝鹊', { graphMode: 'none' });
+  assert.deepEqual(Array.from(recovered.citations[0].matchedFields), ['chunk']);
+  assert.equal(recovered.citations[0].excerpt, THIRD);
+});
+
+test('#257 工具词面兜底按当前版本回取，而非将标准化工具摘录冒充原文', async () => {
+  const hits = [{ noteId: 'a', version: 2, excerpt: '谷值 坐标', matchedFields: ['content'] },
+    { noteId: 'gone', version: 1, excerpt: '已删除' }];
+  const options = { cache: new Map(), mocks: { '@kit.ArkData': {}, '@kit.NetworkKit': {}, common: {
+    DatabaseHelper: { getStore: () => null },
+    ToolCatalog: { createReadOnlyRegistry: () => ({ execute: async () => ({ ok: true, content: JSON.stringify({ hits }) }) }) },
+  } } };
+  const { RagNoteEvidenceSearch } = loadNoteReviewEtsModule(`${ENTRY}RagNoteEvidenceSearch.ets`, options);
+  const port = { listByIds: async () => [{ id: 'a', version: 2, title: '图像', content: FIRST + '谷值\n  坐标为负三。', summary: '' }] };
+  const citations = await new RagNoteEvidenceSearch(port).search('谷值', 2);
+  assert.equal(citations.length, 1);
+  assert.deepEqual(Array.from(citations[0].matchedFields), ['lexical']);
+  assert.ok(citations[0].excerpt.includes('谷值\n  坐标为负三。'));
+});
+
+test('#256 小预算保留两篇笔记的主证据，额外段落不能挤掉第二篇', async (t) => {
+  const { db, service } = createFixture(t);
+  db.exec(`INSERT INTO knowledge_unit (id,version,title,content,summary) VALUES ('n2',2,'紧致性','紧致性的独立旁证。','');
+    INSERT INTO note_fts VALUES ('紧致性','紧致性的独立旁证。','n2','','')`);
+  const run = () => service.build(QUERY, { graphMode: 'none', maxContextChars: 480 });
+  const before = await run();
+  assert.deepEqual(Array.from(before.citations, c => c.noteId), ['n1', 'n2']);
+  db.exec("UPDATE rag_embedding SET vector_json='[0.8,0.6]',updated_at=2 WHERE chunk_id='n1:c1'");
+  const after = await run();
+  assert.deepEqual(Array.from(after.citations, c => [c.noteId,c.score,c.excerpt]),
+    Array.from(before.citations, c => [c.noteId,c.score,c.excerpt]));
+  assert.equal(after.contextText, before.contextText);
+  assert.ok(after.contextText.length <= 480 && !after.contextText.includes(SECOND));
 });

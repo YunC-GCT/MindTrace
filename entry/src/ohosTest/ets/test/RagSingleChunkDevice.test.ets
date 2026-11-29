@@ -17,6 +17,7 @@ import { NoteVectorIndex } from '../../../main/ets/services/NoteVectorIndex';
 import { NoteReviewSourceService } from '../../../main/ets/services/NoteReviewSourceService';
 
 const THIRD: string = '本次实验的校验字为白榆。';
+const SECOND: string = '辅助校准条件为雨后。';
 const QUESTION: string = '仪器校准时该写哪个字';
 
 class FixtureEmbedding implements EmbeddingPort {
@@ -24,13 +25,21 @@ class FixtureEmbedding implements EmbeddingPort {
   readonly model: string = 'fixture-rag-255';
   readonly dimension: number = 2;
 
+  multi: boolean = false;
+  offline: boolean = false;
+
   async isAvailable(): Promise<boolean> { return true; }
 
   async embed(texts: string[]): Promise<EmbeddingVector[]> {
-    return texts.map((text: string): EmbeddingVector => this.vector(text.includes(THIRD)));
+    return texts.map((text: string): EmbeddingVector => {
+      const vector = this.vector(text.includes(THIRD));
+      if (this.multi && text.includes(SECOND)) { vector.values = [0.8, 0.6]; }
+      return vector;
+    });
   }
 
   async embedQuery(text: string): Promise<EmbeddingVector> {
+    if (this.offline) { throw new Error('fixture offline'); }
     return this.vector(text === QUESTION);
   }
 
@@ -48,7 +57,7 @@ export default function ragSingleChunkDeviceTest(): void {
       const dao = new NoteDao(store);
       const mocker = new MockKit();
       const now: number = Date.now();
-      const original: string = '甲'.repeat(400) + '乙'.repeat(400) + THIRD;
+      const original: string = '甲'.repeat(400) + SECOND.padEnd(400, '乙') + THIRD;
       const unit: KnowledgeUnit = {
         id: 'rag-device-255-' + now.toString(), title: '实验记录', content: original, summary: '无答案的摘要',
         tags: [], subject: '实验', category: '笔记', chapter: '', difficulty: DifficultyLevel.MEDIUM,
@@ -58,7 +67,8 @@ export default function ragSingleChunkDeviceTest(): void {
       };
       await dao.createWithRevision(unit, '');
       try {
-        when(mocker.mockFunc(EmbeddingRuntime, EmbeddingRuntime.active))().afterReturn(new FixtureEmbedding());
+        const port = new FixtureEmbedding();
+        when(mocker.mockFunc(EmbeddingRuntime, EmbeddingRuntime.active))().afterReturn(port);
         when(mocker.mockFunc(EmbeddingRuntime, EmbeddingRuntime.isDense))().afterReturn(true);
         expect(await NoteEmbeddingService.embedUnit(store, unit.id)).assertEqual(3);
         const evidence = await createNoteEvidenceService().build(QUESTION, { topK: 1, graphMode: 'none',
@@ -73,6 +83,18 @@ export default function ragSingleChunkDeviceTest(): void {
         const prompt: string = JSON.stringify(messages);
         expect(prompt.includes(THIRD)).assertTrue();
         expect(prompt.includes('甲甲')).assertFalse();
+        port.multi = true;
+        expect(await NoteEmbeddingService.embedUnit(store, unit.id)).assertEqual(3);
+        const multi = await createNoteEvidenceService().build(QUESTION, { topK: 1, graphMode: 'none',
+          policy: { mode: 'expansive', useJudge: false, allowNoEvidence: true } });
+        expect(multi.citations.length).assertEqual(1);
+        expect(multi.contextText.includes(THIRD)).assertTrue();
+        expect(multi.contextText.includes(SECOND)).assertTrue();
+        port.offline = true;
+        const offline = await createNoteEvidenceService().build('辅助校准条件', { topK: 1, graphMode: 'none',
+          policy: { mode: 'expansive', useJudge: false, allowNoEvidence: true } });
+        expect(offline.citations[0].matchedFields[0]).assertEqual('lexical');
+        expect(offline.citations[0].excerpt.includes(SECOND)).assertTrue();
         unit.content = '更新后的版本不再包含校验字';
         await dao.updateWithRevision(unit, 1, '');
         const source = await new NoteReviewSourceService().resolve(citation);
