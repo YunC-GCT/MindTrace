@@ -93,10 +93,10 @@ Each spec has these sections:
 - [`037-rag-retrieval-data-augmentation.md`](./037-rag-retrieval-data-augmentation.md) — RAG 检索：复用 DataAugmentationKit retrieval（FTS/BM25）+ 现有 LLM
 - [`039-agent-workflow-first.md`](./039-agent-workflow-first.md) — Agent 编排收口：CommandExecutor + CommandRouter + 四条 workflow（S1–S3，golden 零重录；四条 workflow 均为实体实现）
 - [`040-writejob-persistence-cross-process.md`](./040-writejob-persistence-cross-process.md) — WriteJob 持久队列：agent_job v20 + 队列单执行者 + 跨进程 handoff（038 S3）；A2A 单次整理内联
-- [`041-chat-tool-loop.md`](./041-chat-tool-loop.md) — Chat 工具回复：ToolLoop 接入 conversation workflow（默认关闭，无行为变更）
+- [`041-chat-tool-loop.md`](./041-chat-tool-loop.md) — Chat 工具回复：ToolLoop 接入 conversation workflow（默认开启，仅笔记检索意图触发；执行语义见 §7）
 - [`042-a2a-error-taxonomy.md`](./042-a2a-error-taxonomy.md) — A2A 错误码 / 分类 / 用户文案统一映射
 - [`043-data-retention.md`](./043-data-retention.md) — 数据保留与清理：A2A 上下文 7 天 / run 与 job 历史 30 天
-- [`044-rag-recall-and-evidence-quality.md`](./044-rag-recall-and-evidence-quality.md) — RAG 召回质量：查询归一 + 词 OR 召回 + 证据预算 + 召回评测集（037 补篇）
+- [`044-rag-recall-and-evidence-quality.md`](./044-rag-recall-and-evidence-quality.md) — RAG 召回质量与证据：查询归一 + 词 OR 召回 + 证据预算 + 命中块证据链（#255–#257，037 补篇）
 
 ## Conventions in these specs
 

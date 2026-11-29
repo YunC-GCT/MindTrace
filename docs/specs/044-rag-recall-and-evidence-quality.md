@@ -204,3 +204,7 @@ _answer 里出现的 `[noteId=...]` 必须落在 citations 内_（现有 `saniti
 **实现与验证经验（2026-11-29）**：同篇多块对 RRF 仍只投一票；在夹具中增减同篇命中块，直接对比另一篇的分数、顺序与有限预算内保留的主证据，而不仅仅比较引用条数。离线用例让已配置的向量请求实际失败，不以关闭开关代替断网；验证词面、等价算式、仅元数据命中、空集，以及经 `backfillMissing` 恢复后的再检索。工具已格式化的摘录不冒充原文，有读端口则从当前版本重新定位。已执行检索但无证据时，流式/最终答案均不放行伪造的笔记版本标记；未启动检索仍透传。
 
 **复跑**：`node --test scripts/arkts-lint/tests/rag-single-chunk.test.mjs`（SQLite、确定性模型传输），`node scripts/agent-gate/index.mjs`，`node scripts/build-hsp-hap.mjs`。Pura 90 的独立 Hypium 单项沿用 §12 方法，新增多段及向量断开时词面命中断言，保留编辑后回看 v1；不等于全量端测、真实 BGE 质量或小艺 A2A 验收。
+
+### 合并状态（2026-11-29）
+
+#255 / #256 / #257 已合入本地 `develop` `2d94b9e0`（对应提交 `911fc145` / `c0768863` / `2abd5662`）；`origin/develop` 仍为 `b9781286`，未推送、未开 PR。2026-11-29 复跑 `agent-gate --all` 为 `PASS`（1395 通过、0 失败），`build-hsp-hap` 完成 common / agents HSP 与 entry / cardservice HAP。真机小艺 A2A 仍未验收；模拟器/端测结果不能替代真机。
