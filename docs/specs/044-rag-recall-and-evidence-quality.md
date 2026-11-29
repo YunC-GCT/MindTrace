@@ -179,3 +179,19 @@ _answer 里出现的 `[noteId=...]` 必须落在 citations 内_（现有 `saniti
 ## 10. Sequencing note
 
 本 spec 是 037 的「召回质量」补篇，不依赖向量通道；完成后 041 的工具循环也能复用同一套 query plan，避免对话前置检索与工具检索继续分叉。
+
+## 12. 后续切片：单个实际命中块（[#255](https://github.com/YunC-GCT/MindTrace/issues/255)）
+
+- **排序仍按笔记**：向量通道保留最高分块的 `chunkId`、同一读取快照的笔记版本和块原文，作为附带信息穿过融合。RRF 候选与权重、重排、分数和阈值不变；词法已命中同一笔记时也保留该附带信息。
+- **回取校验来源**：从现有读端口回取笔记；版本一致且正文包含索引命中的原文才能认作命中块。位置 ID 可随编辑复用，不足以验源。无法定位则取存活版本的正文开头并标为「降级摘录（未定位命中块）」，不混入旧块；无可用文本不造引用。向量异步生成后在写事务内重新核对源版本，旧任务不能覆写新版本的向量。
+- **先做一次直接证据预算，再判定**：按融合顺序在完整 prompt 的字符预算内保留直接候选；首条仍超预算才截其原文。判定器和生成器使用同一份已预算的摘录，不再在判定适配器里单独裁候选或裁正文。现有采用策略及判定规则不变；图谱仍由已采用的笔记扩展，仅占用剩余预算，不挤掉已判定的直接证据。
+- **可追溯**：用户仍使用同一 `noteId + version` 回看，块定位不进入公开引用格式。不改切块、 schema、外部服务或真实语料效果；多块与非向量定位分别由 #256、#257 处理。
+- **测试（TDD）**：SQLite 固定夹具经生产检索、判定和回复服务，捕获实际模型请求；覆盖唯一答案在第 3 块、预算导致的裁剪、回取与向量写入竞态、融合排名不变。交付验证另跑总 gate、App 冒烟及共用链路的真机 A2A 冒烟。
+
+### #255 本地验证记录（2026-11-29）
+
+- 主机：`node --test scripts/arkts-lint/tests/rag-single-chunk.test.mjs` 使用 SQLite 和固定模型回包，检查判定及流式回复的请求内容；包括工具兜底的降级标记与空白摘录过滤。不是模型质量评测。
+- 构建：`node scripts/build-hsp-hap.mjs` 完成 common / agents HSP、entry / cardservice HAP。仓库 `node scripts/agent-gate/index.mjs`：`RESULT: PASS`，单测 1371 通过、0 失败。
+- 模拟器：`RagSingleChunkDevice`（Pura 90，固定向量，不调用外部 LLM），`Tests run: 1, Failure: 0, Error: 0, Pass: 1`。使用真实 RDB、证据组合根和流式回复提示词构造器；写入 3 个块，断言注入第 3 块而非首块；再写 v2，按原引用读回 v1。验证的是端上服务路径，不是 UI 点击或真实生成质量。
+- 端测范围：全量 `entry@ohosTest assembleHap` 因既有旧测试引用已迁移的 `ConversationIdentity` / `ModelRouter` 等失败。本次在独立临时副本以仅导入本用例的 Hypium 入口构建测试包；未从仓库总入口移除任何用例。运行：`hdc shell aa test -b com.example.mindtrace -m entry_test -s unittest OpenHarmonyTestRunner -s class RagSingleChunkDevice -w 90`。
+- 真机小艺 A2A：未验收；无物理设备时 `a2a_smoke.py` 返回 `ok: false`，无 `reply_text`。模拟器结果不代替真机结果。

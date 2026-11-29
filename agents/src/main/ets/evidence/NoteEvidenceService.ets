@@ -24,7 +24,7 @@ import type {
   NoteGraphPort,
   NoteReadPort,
 } from 'common';
-import { markdownToPlainText, NoteRetrievalQuery } from 'common';
+import { copyNoteEvidenceCitation, markdownToPlainText, NoteRetrievalQuery } from 'common';
 import { defaultEvidencePolicy } from 'common';
 import type {
   EvidenceCandidateRef,
@@ -89,6 +89,14 @@ export class NoteEvidenceService implements NoteEvidencePort {
     if (citations.length === 0) {
       return NoteEvidenceService.emptyContext(normalizedQuery, topK, 'no-match');
     }
+    const budget: number = NoteEvidenceService.clampContextChars(options?.maxContextChars);
+    const relations: NoteEvidenceRelation[] = [];
+    const directCount: number = citations.length;
+    citations = NoteEvidenceService.capCitations(citations);
+    const trimmedDirect: boolean = NoteEvidenceService.budgetDirectEvidence(citations, relations, budget);
+    if (citations.length === 0) {
+      return NoteEvidenceService.emptyContext(normalizedQuery, topK, 'budget-truncated');
+    }
     // 采用判定：候选是否真的能回答这个问题，由策略决定是否交给判定端口。
     // 放在这里而不是检索实现里，工具兜底路径的候选也会被同一套策略约束。
     const policy: EvidencePolicy = options?.policy === undefined
@@ -98,7 +106,7 @@ export class NoteEvidenceService implements NoteEvidencePort {
     if (policy.useJudge && this.judge !== undefined) {
       const candidates: EvidenceCandidateRef[] = [];
       for (const citation of citations) {
-        candidates.push({ noteId: citation.noteId, text: NoteEvidenceService.judgeText(citation) });
+        candidates.push({ noteId: citation.noteId, text: citation.title + '：' + citation.excerpt });
       }
       let judgement: EvidenceJudgement;
       try {
@@ -124,9 +132,9 @@ export class NoteEvidenceService implements NoteEvidencePort {
         return NoteEvidenceService.emptyContext(normalizedQuery, topK, 'no-match', rejected);
       }
     }
-    const relations: NoteEvidenceRelation[] = [];
+    const adoptedCount: number = citations.length;
     let degraded: boolean = false;
-    let reason: string = '';
+    let reason: string = trimmedDirect || directCount > EVIDENCE_MAX_CITATIONS ? 'budget-truncated' : '';
     const graphMode: 'neighborhood' | 'prerequisite-incoming' | 'none' =
       options?.graphMode === undefined ? 'neighborhood' : options.graphMode;
     if (graphMode !== 'none') {
@@ -144,8 +152,7 @@ export class NoteEvidenceService implements NoteEvidencePort {
     citations = NoteEvidenceService.capCitations(citations);
     NoteEvidenceService.filterRelationsForCitations(relations, citations);
     NoteEvidenceService.refreshCitationRoles(citations, relations);
-    const budget: number = NoteEvidenceService.clampContextChars(options?.maxContextChars);
-    if (NoteEvidenceService.trimToBudget(citations, relations, budget) && reason.length === 0) {
+    if (NoteEvidenceService.trimGraphToBudget(citations, relations, budget, adoptedCount) && reason.length === 0) {
       reason = 'budget-truncated';
     }
     const context: NoteEvidenceContext = {
@@ -159,12 +166,6 @@ export class NoteEvidenceService implements NoteEvidencePort {
       rejected: rejected,
     };
     return context;
-  }
-
-  /** 判定输入：标题 + 摘要，摘要缺失才退回摘录。 */
-  private static judgeText(citation: NoteEvidenceCitation): string {
-    const summary: string = citation.summary === undefined ? '' : citation.summary.trim();
-    return citation.title + '：' + (summary.length > 0 ? summary : citation.excerpt);
   }
 
   private static candidateIds(candidates: EvidenceCandidateRef[]): string[] {
@@ -400,18 +401,40 @@ export class NoteEvidenceService implements NoteEvidencePort {
     return value;
   }
 
-  /** 044 R4：按字符预算从尾部裁引用与关系；返回是否发生了截断。 */
-  private static trimToBudget(citations: NoteEvidenceCitation[], relations: NoteEvidenceRelation[],
+  /** 直接证据先排序裁尾；只剩首条时按剩余空间裁原文，避免答案完全丢失。 */
+  private static budgetDirectEvidence(citations: NoteEvidenceCitation[], relations: NoteEvidenceRelation[],
     budget: number): boolean {
     let truncated: boolean = false;
-    while (citations.length > 0
-      && NoteEvidenceService.formatContext(citations, relations).length > budget) {
+    while (citations.length > 1 && NoteEvidenceService.formatContext(citations, relations).length > budget) {
+      citations.pop();
+      truncated = true;
+    }
+    const excess: number = NoteEvidenceService.formatContext(citations, relations).length - budget;
+    if (citations.length === 1 && excess > 0) {
+      const first: NoteEvidenceCitation = citations[0];
+      const remaining: number = first.excerpt.length - excess;
+      if (remaining > 0) {
+        const clipped: NoteEvidenceCitation = copyNoteEvidenceCitation(first);
+        clipped.excerpt = first.excerpt.substring(0, remaining);
+        citations[0] = clipped;
+      } else {
+        citations.pop();
+      }
+      truncated = true;
+    }
+    return truncated;
+  }
+
+  /** 图谱只用剩余预算，不改变判定阶段已经使用的直接证据。 */
+  private static trimGraphToBudget(citations: NoteEvidenceCitation[], relations: NoteEvidenceRelation[],
+    budget: number, directCount: number): boolean {
+    let truncated: boolean = false;
+    while (citations.length > directCount && NoteEvidenceService.formatContext(citations, relations).length > budget) {
       citations.pop();
       NoteEvidenceService.filterRelationsForCitations(relations, citations);
       truncated = true;
     }
-    while (relations.length > 0
-      && NoteEvidenceService.formatContext(citations, relations).length > budget) {
+    while (relations.length > 0 && NoteEvidenceService.formatContext(citations, relations).length > budget) {
       relations.pop();
       truncated = true;
     }

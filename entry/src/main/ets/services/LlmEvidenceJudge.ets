@@ -19,8 +19,6 @@ import type { ChatMessage, LlmCallResult } from 'common';
 
 const JUDGE_TIMEOUT_MS: number = 1500;
 const COOLDOWN_MS: number = 60000;
-const MAX_DOCS: number = 4;
-const MAX_DOC_CHARS: number = 120;
 
 const SYSTEM_PROMPT: string = '你是检索结果审核员。判断给出的笔记能否帮助回答用户的问题。'
   + '只要笔记涉及该问题的主题、包含相关概念或定理，就回答 YES，即使措辞完全不同。'
@@ -44,10 +42,9 @@ export class LlmEvidenceJudge {
       return 'unavailable';
     }
     const lines: string[] = [];
-    for (let i = 0; i < documents.length && i < MAX_DOCS; i += 1) {
-      const text: string = documents[i];
-      lines.push((i + 1).toString() + '. '
-        + (text.length > MAX_DOC_CHARS ? text.substring(0, MAX_DOC_CHARS) : text));
+    // 调用方已打包直接证据；这里不再丢弃候选或截断原文。
+    for (let i = 0; i < documents.length; i += 1) {
+      lines.push((i + 1).toString() + '. ' + documents[i]);
     }
     const messages: ChatMessage[] = [
       { role: 'system', content: SYSTEM_PROMPT },

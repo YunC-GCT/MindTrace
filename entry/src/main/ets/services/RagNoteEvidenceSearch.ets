@@ -19,9 +19,11 @@ import type {
   NoteReadPort,
 } from 'common';
 import { RagHit, RagRetrievalService } from './RagRetrievalService';
+import type { VectorHit } from './NoteVectorIndex';
 
 const EVIDENCE_TOOL_NAME: string = 'note_query_rag';
 const EVIDENCE_EXCERPT_LIMIT: number = 160;
+const UNLOCATED_EXCERPT_LABEL: string = '【降级摘录：未定位命中块】';
 
 interface NoteEvidenceRow {
   noteId: string;
@@ -124,15 +126,25 @@ export class RagNoteEvidenceSearch implements NoteEvidenceSearchPort {
       if (chapterFilter.length > 0 && row.chapter !== chapterFilter) {
         continue;
       }
+      // 位置 ID 会在编辑后复用；只接受同版本回取正文中的原文。
+      const match: VectorHit | undefined = hit.vectorMatch;
+      const located: boolean = match !== undefined && match.noteVersion === row.version
+        && match.chunkText.trim().length > 0 && row.content.indexOf(match.chunkText) >= 0;
+      const fallback: string = located ? '' : RagNoteEvidenceSearch.buildExcerpt(row.content, row.summary);
+      const excerpt: string = located && match !== undefined ? match.chunkText
+        : (fallback.length > 0 ? UNLOCATED_EXCERPT_LABEL + fallback : '');
+      if (excerpt.length === 0) {
+        continue;
+      }
       citations.push({
         noteId: row.noteId,
         version: row.version,
         title: row.title,
-        excerpt: RagNoteEvidenceSearch.buildExcerpt(row.content, row.summary),
+        excerpt: excerpt,
         summary: row.summary,
         role: 'hit',
         score: hit.score === undefined ? 0 : hit.score,
-        matchedFields: ['content'],
+        matchedFields: located ? ['chunk'] : ['content'],
         subject: row.subject,
         chapter: row.chapter,
       });
@@ -215,14 +227,15 @@ export class RagNoteEvidenceSearch implements NoteEvidenceSearchPort {
       }
       const record: Record<string, Object> = item as Record<string, Object>;
       const noteId: string = String(record['noteId'] ?? '');
-      if (noteId.length === 0) {
+      const excerpt: string = String(record['excerpt'] ?? '').trim();
+      if (noteId.length === 0 || excerpt.length === 0) {
         continue;
       }
       citations.push({
         noteId: noteId,
         version: Number(record['version'] ?? 0),
         title: String(record['title'] ?? ''),
-        excerpt: String(record['excerpt'] ?? ''),
+        excerpt: UNLOCATED_EXCERPT_LABEL + excerpt,
         role: 'hit',
         score: Number(record['score'] ?? 0),
         matchedFields: RagNoteEvidenceSearch.readStringArray(record['matchedFields']),

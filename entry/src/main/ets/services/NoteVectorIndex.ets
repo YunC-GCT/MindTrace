@@ -41,12 +41,16 @@ const MAX_ENTRIES: number = 20000;
 interface VectorEntry {
   chunkId: string;
   unitId: string;
+  noteVersion: number;
+  chunkText: string;
   values: number[];
 }
 
 export interface VectorHit {
   unitId: string;
   chunkId: string;
+  noteVersion: number;
+  chunkText: string;
   score: number;
 }
 
@@ -169,7 +173,13 @@ export class NoteVectorIndex {
       const score: number = cosineSimilarity(queryVector, entry.values);
       const existing: VectorHit | undefined = best.get(entry.unitId);
       if (existing === undefined || score > existing.score) {
-        best.set(entry.unitId, { unitId: entry.unitId, chunkId: entry.chunkId, score: score });
+        best.set(entry.unitId, {
+          unitId: entry.unitId,
+          chunkId: entry.chunkId,
+          noteVersion: entry.noteVersion,
+          chunkText: entry.chunkText,
+          score: score,
+        });
       }
     }
     return Array.from(best.values());
@@ -230,7 +240,7 @@ export class NoteVectorIndex {
     try {
       resultSet = await store.querySql(
         'SELECT e.chunk_id AS chunk_id, c.unit_id AS unit_id, e.vector_json AS vector_json, '
-          + 'c.title AS title, c.content AS content, k.summary AS summary '
+          + 'c.title AS title, c.content AS content, k.summary AS summary, k.version AS note_version '
           + 'FROM rag_embedding e INNER JOIN rag_chunk c ON c.id = e.chunk_id '
           + 'INNER JOIN knowledge_unit k ON k.id = c.unit_id '
           + 'WHERE e.model = ? LIMIT ?', [model, MAX_ENTRIES]);
@@ -241,9 +251,12 @@ export class NoteVectorIndex {
           continue;
         }
         const chunkId: string = resultSet.getString(resultSet.getColumnIndex('chunk_id'));
+        const chunkText: string = resultSet.getString(resultSet.getColumnIndex('content'));
         loaded.push({
           chunkId: chunkId,
           unitId: resultSet.getString(resultSet.getColumnIndex('unit_id')),
+          noteVersion: resultSet.getLong(resultSet.getColumnIndex('note_version')),
+          chunkText: chunkText,
           values: values,
         });
         // 重排用「标题 + 摘要」：正文开头多是「## 定义」这类模板字，既拖慢编码又不提供区分度。
@@ -251,7 +264,7 @@ export class NoteVectorIndex {
         const summary: string = resultSet.getString(resultSet.getColumnIndex('summary'));
         const rerankText: string = summary.trim().length > 0
           ? title + '：' + summary
-          : title + '：' + resultSet.getString(resultSet.getColumnIndex('content'));
+          : title + '：' + chunkText;
         loadedTexts.set(chunkId, rerankText);
       }
     } catch (error) {

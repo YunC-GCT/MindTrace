@@ -54,6 +54,7 @@ export interface RagHit {
   subject: string;
   chapter: string;
   score?: number;
+  vectorMatch?: VectorHit;
 }
 
 export interface RagFtsDiagnostic {
@@ -170,9 +171,9 @@ export class RagRetrievalService {
       if (row === undefined) {
         continue;
       }
-      if (!byId.has(unitId)) {
-        byId.set(unitId, row);
-      }
+      const candidate: RagHit = byId.get(unitId) ?? row;
+      candidate.vectorMatch = vectorHits[i];
+      byId.set(unitId, candidate);
       channelIds.push(unitId);
     }
     if (channelIds.length > 0) {
