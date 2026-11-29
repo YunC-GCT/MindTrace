@@ -299,3 +299,44 @@ test('契约：工作流不直接构造 entry 服务，也不依赖平台 Kit', 
   assert.doesNotMatch(source, /from '@kit\.|from '@ohos\./);
   assert.doesNotMatch(source, /UIAbilityContext/);
 });
+
+for (const mode of ['error', 'empty', 'fallback', 'success']) {
+  test(`断流重取 ${mode}：同一消息与唯一运行终态`, async () => {
+    const recorder = recordingSink();
+    const { workflow, state } = createWorkflow({ ports: { runEvents: recorder.sink, reply: {
+      stream: async (_context, sink) => { sink({ type: 'text', delta: '部分正文' }); throw Error('stream broke'); },
+      complete: async () => { if (mode === 'error') throw Error('connection timed out');
+        return mode === 'empty' ? ' ' : mode === 'fallback' ? '我是 MindTrace AI 数学助手' : '可用答案'; },
+    } } });
+    const pending = workflow.run(TEXT_STREAM, createRunRef());
+    if (mode === 'success') await pending; else await assert.rejects(pending);
+    const ids = state.events.filter(e => e.type === 'add-empty').map(e => e.id);
+    assert.equal(ids.length, 1);
+    const finished = state.events.filter(e => e.type === 'finish-msg');
+    assert.deepEqual(finished.map(e => e.id), ids);
+    const terminal = recorder.events.filter(e => e.kind === 'conversation.terminal');
+    assert.deepEqual(terminal.map(e => JSON.parse(e.payload).outcome), [finished[0].outcome]);
+    assert.equal(finished[0].outcome === 'completed', mode === 'success');
+    const last = state.events.filter(e => e.type === 'update' && e.event.kind === 'replace-content').at(-1);
+    assert.equal(last.id, ids[0]);
+    assert.match(last.event.content, mode === 'success' ? /可用答案.*已重连/s : /部分正文/);
+  });
+}
+
+for (const [reason, expected] of [['DEADLINE_EXCEEDED', 'failed'], ['CANCELLED', 'cancelled'], ['TOOL_LOOP_MAX_CALLS', 'failed']]) {
+  test(`tool_reply: ${reason} does not retry or save an assistant answer`, async () => {
+    let retries = 0; const saved = []; const recorder = recordingSink();
+    const error = Object.assign(new Error(reason === 'CANCELLED' ? 'CONVERSATION_CANCELLED' : reason), {
+      name: reason === 'CANCELLED' ? 'CancellationError' : reason === 'DEADLINE_EXCEEDED' ? 'DeadlineExceededError' : 'LlmError', code: reason, kind: reason,
+    });
+    const { workflow, state } = createWorkflow({ toolReplyEnabled: true, ports: { runEvents: recorder.sink,
+      toolReply: { isEnabled: () => true, stream: async () => { throw error; } },
+      reply: { complete: async () => { retries++; return '不应出现'; } },
+      memoryService: { saveMessage: async (...args) => saved.push(args) },
+    } });
+    await assert.rejects(workflow.run(TEXT_STREAM, createRunRef()));
+    assert.equal(retries, 0); assert.deepEqual(state.terminalOutcomes, [expected]);
+    assert.deepEqual(recorder.events.filter(e => e.kind === 'conversation.terminal').map(e => JSON.parse(e.payload).outcome), [expected]);
+    assert.ok(!saved.some(([message]) => message.role === 'assistant'));
+  });
+}

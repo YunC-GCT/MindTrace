@@ -17,9 +17,8 @@ import { ToolLoopOptions } from './ToolCallingState';
 import { ToolExecutionGuard } from './ToolExecutionGuard';
 import { fitToolResult } from './ToolResultBudget';
 
-const DEFAULT_MAX_STEPS: number = 4;
+import { ToolLoopControl } from './ToolLoopControl';
 const TOOL_RESULT_MAX_CHARS: number = 4000;
-const NOOP_SINK: LlmStreamCallback = (_event: StreamEvent): void => {};
 
 export class ToolCallingStreamingWorkflow {
   private readonly llm: LlmCaller;
@@ -32,13 +31,19 @@ export class ToolCallingStreamingWorkflow {
 
   async run(messages: ChatMessage[], options?: ToolLoopOptions,
     onEvent?: LlmStreamCallback): Promise<LlmCallResult> {
-    const maxSteps: number = options !== undefined && options.maxSteps !== undefined
-      ? options.maxSteps
-      : DEFAULT_MAX_STEPS;
+    const control: ToolLoopControl = new ToolLoopControl(options);
+    return await control.execute((): Promise<LlmCallResult> => this.runControlled(messages, control, options, onEvent));
+  }
+
+  private async runControlled(messages: ChatMessage[], control: ToolLoopControl, options?: ToolLoopOptions,
+    onEvent?: LlmStreamCallback): Promise<LlmCallResult> {
+    const maxSteps: number = control.maxSteps;
     if (maxSteps <= 0) {
       throw new LlmError('tool loop exceeded maxSteps=' + maxSteps.toString(), 'TOOL_LOOP_MAX_STEPS');
     }
-    const sink: LlmStreamCallback = onEvent !== undefined ? onEvent : NOOP_SINK;
+    const sink: LlmStreamCallback = (event: StreamEvent): void => {
+      if (onEvent !== undefined && control.active()) { onEvent(event); }
+    };
     const definitions = this.registry.listDefinitions();
     const current: ChatMessage[] = messages.slice(0);
     for (let step = 0; step < maxSteps; step += 1) {
@@ -47,18 +52,22 @@ export class ToolCallingStreamingWorkflow {
         stream: true,
         onDelta: sink,
       };
-      if (definitions.length > 0) {
+      if (definitions.length > 0 && control.offersTools(step + 1)) {
         request.tools = definitions;
         request.tool_choice = 'auto';
       }
       if (options !== undefined && options.callOptions !== undefined) {
         ToolCallingStreamingWorkflow.copyCallOptions(request, options.callOptions);
       }
+      control.check();
+      request.cancellationToken = control.token;
       const result: LlmCallResult = await this.llm.call(request);
+      control.check();
       const toolCalls = result.toolCalls;
       if (toolCalls === undefined || toolCalls.length === 0) {
         return result;
       }
+      control.reserve(step + 1, toolCalls.length);
       const assistant: ChatMessage = {
         role: 'assistant',
         content: result.text !== undefined ? result.text : '',
@@ -66,6 +75,7 @@ export class ToolCallingStreamingWorkflow {
       };
       current.push(assistant);
       for (let i = 0; i < toolCalls.length; i += 1) {
+        control.check();
         const call = toolCalls[i];
         const callEvent: StreamEvent = {
           type: 'tool_call',
@@ -75,9 +85,11 @@ export class ToolCallingStreamingWorkflow {
           argumentsJson: call.function.arguments,
         };
         sink(callEvent);
+        control.check();
         const startedAt: number = Date.now();
         const toolResult = await ToolExecutionGuard.execute(
-          this.registry, call.function.name, call.function.arguments);
+          this.registry, call.function.name, call.function.arguments, undefined, control.token);
+        control.check();
         const fitted = fitToolResult(toolResult.content, TOOL_RESULT_MAX_CHARS);
         console.info('[ToolLoop] tool name=' + call.function.name + ' ok=' + (toolResult.ok ? '1' : '0')
           + ' ms=' + (Date.now() - startedAt).toString()
@@ -111,6 +123,5 @@ export class ToolCallingStreamingWorkflow {
     if (options.timeoutMs !== undefined) { request.timeoutMs = options.timeoutMs; }
     if (options.responseFormat !== undefined) { request.responseFormat = options.responseFormat; }
     if (options.enableThinking !== undefined) { request.enableThinking = options.enableThinking; }
-    if (options.cancellationToken !== undefined) { request.cancellationToken = options.cancellationToken; }
   }
 }

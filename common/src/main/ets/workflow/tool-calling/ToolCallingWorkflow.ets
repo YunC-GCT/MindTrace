@@ -6,7 +6,7 @@ import { ToolCallingState, ToolCallingStep, ToolLoopOptions } from './ToolCallin
 import { CallModelNode } from './nodes/CallModelNode';
 import { ExecuteToolsNode } from './nodes/ExecuteToolsNode';
 
-const DEFAULT_MAX_STEPS: number = 4;
+import { ToolLoopControl } from './ToolLoopControl';
 
 export class ToolCallingWorkflow {
   private readonly registry: ToolRegistry;
@@ -20,13 +20,17 @@ export class ToolCallingWorkflow {
   }
 
   async run(messages: ChatMessage[], options?: ToolLoopOptions): Promise<LlmCallResult> {
-    const maxSteps: number = options !== undefined && options.maxSteps !== undefined
-      ? options.maxSteps
-      : DEFAULT_MAX_STEPS;
+    const control: ToolLoopControl = new ToolLoopControl(options);
+    return await control.execute((): Promise<LlmCallResult> => this.runControlled(messages, control, options));
+  }
+
+  private async runControlled(messages: ChatMessage[], control: ToolLoopControl, options?: ToolLoopOptions): Promise<LlmCallResult> {
+    const maxSteps: number = control.maxSteps;
     if (maxSteps <= 0) {
       throw new LlmError('tool loop exceeded maxSteps=' + maxSteps.toString(), 'TOOL_LOOP_MAX_STEPS');
     }
     const initial: ToolCallingState = {
+      control: control,
       messages: messages.slice(0),
       definitions: this.registry.listDefinitions(),
       maxSteps: maxSteps,
@@ -50,9 +54,6 @@ export class ToolCallingWorkflow {
     graph.addNode('call_model', (input: ToolCallingState): Promise<ToolCallingState> => this.callModelNode.run(input));
     graph.addNode('execute_tools',
       (input: ToolCallingState): Promise<ToolCallingState> => this.executeToolsNode.run(input));
-    graph.addNode('max_steps_error', async (input: ToolCallingState): Promise<ToolCallingState> => {
-      throw new LlmError('tool loop exceeded maxSteps=' + input.maxSteps.toString(), 'TOOL_LOOP_MAX_STEPS');
-    });
     graph.addEdge('START', 'call_model');
     graph.addConditionalEdge('call_model', (state: ToolCallingState): ToolCallingStep => {
       if (state.toolCalls === undefined || state.toolCalls.length === 0) {
@@ -60,10 +61,7 @@ export class ToolCallingWorkflow {
       }
       return 'execute_tools';
     });
-    graph.addConditionalEdge('execute_tools', (state: ToolCallingState): ToolCallingStep => {
-      return state.stepCount >= state.maxSteps ? 'max_steps_error' : 'call_model';
-    });
-    graph.addEdge('max_steps_error', 'END');
+    graph.addEdge('execute_tools', 'call_model');
     return graph;
   }
 }

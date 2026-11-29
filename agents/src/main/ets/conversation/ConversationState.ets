@@ -26,6 +26,18 @@ import { ConversationRunRef } from 'common';
 export type ChatMessageOrigin = 'chat' | 'image' | 'note-regeneration' | 'system' | 'legacy';
 export type ChatMessageOutcome = 'completed' | 'interrupted' | 'cancelled' | 'failed';
 
+/** UI 消息已经结算；运行层沿用同一终态，不再生成第二条错误消息。 */
+export class SettledReplyError extends Error {
+  readonly outcome: ChatMessageOutcome;
+
+  constructor(message: string, outcome: ChatMessageOutcome) {
+    super(message);
+    this.name = 'SettledReplyError';
+    this.outcome = outcome;
+  }
+}
+
+
 export type ConversationStep =
   | 'START'
   | 'classify_intent'

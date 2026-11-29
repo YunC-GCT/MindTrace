@@ -254,10 +254,12 @@ export class AgentInputViewModel {
     this.imagePreview = '';
     this.saveProjectedState();
     const evidenceMode: EvidenceMode = LlmConfig.getInstance().getEvidenceMode();
+    // Workflow 已把错误投影到原消息；UI 发送是 fire-and-forget，不再生成第二条回复。
+    const reportRejection = (): void => { console.warn('[ConversationRun] input operation rejected'); };
     if (uri.length > 0) {
-      this.service.captureReply(sessionId, uri, msg, evidenceMode);
+      this.service.captureReply(sessionId, uri, msg, evidenceMode).catch(reportRejection);
     } else {
-      this.service.realReplyStream(sessionId, msg, evidenceMode);
+      this.service.realReplyStream(sessionId, msg, evidenceMode).catch(reportRejection);
     }
   }
 

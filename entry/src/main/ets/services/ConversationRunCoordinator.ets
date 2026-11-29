@@ -21,7 +21,7 @@ import {
 } from 'common';
 import { CancellationToken } from 'common';
 
-export type ConversationRunTerminal = 'completed' | 'failed' | 'cancelled';
+export type ConversationRunTerminal = 'completed' | 'failed' | 'interrupted' | 'cancelled';
 
 export interface ConversationRunStartResult {
   accepted: boolean;

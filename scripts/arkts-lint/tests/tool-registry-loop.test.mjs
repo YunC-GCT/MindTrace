@@ -25,12 +25,12 @@ test('ToolRegistry declares AgentTool + ToolResult + registry API', () => {
   assert.match(registry, /ok: boolean;/);
   assert.match(registry, /content: string;/);
   assert.match(registry, /export interface AgentTool/);
-  assert.match(registry, /execute\(args: Record<string, Object>\): Promise<ToolResult>;/);
+  assert.match(registry, /execute\(args: Record<string, Object>, token\?: CancellationToken\): Promise<ToolResult>;/);
   assert.match(registry, /export class ToolRegistry/);
   assert.match(registry, /register\(tool: AgentTool\): void/);
   assert.match(registry, /has\(name: string\): boolean/);
   assert.match(registry, /listDefinitions\(\): LlmToolDefinition\[\]/);
-  assert.match(registry, /async execute\(name: string, argsJson: string\): Promise<ToolResult>/);
+  assert.match(registry, /async execute\(name: string, argsJson: string, token\?: CancellationToken\): Promise<ToolResult>/);
 });
 
 test('ToolRegistry: duplicate/invalid name rejected via TOOL_REGISTRY_ERROR; unknown tool + bad JSON -> ok:false (no throw)', () => {

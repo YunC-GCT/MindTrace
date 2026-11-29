@@ -11,15 +11,19 @@ export class CallModelNode {
 
   async run(input: ToolCallingState): Promise<ToolCallingState> {
     const request: LlmCallRequest = { messages: input.messages };
-    if (input.definitions.length > 0) {
+    if (input.definitions.length > 0 && input.control.offersTools(input.stepCount + 1)) {
       request.tools = input.definitions;
       request.tool_choice = 'auto';
     }
     if (input.callOptions !== undefined) {
       CallModelNode.copyCallOptions(request, input.callOptions);
     }
+    input.control.check();
+    request.cancellationToken = input.control.token;
     const result: LlmCallResult = await this.llm.call(request);
+    input.control.check();
     const next: ToolCallingState = {
+      control: input.control,
       messages: input.messages,
       definitions: input.definitions,
       maxSteps: input.maxSteps,

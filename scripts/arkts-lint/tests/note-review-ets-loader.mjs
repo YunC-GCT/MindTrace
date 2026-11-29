@@ -28,6 +28,7 @@ function modulePathForRequest(fromRelativePath, request) {
 // 'common' 是模块名而非文件路径，Node 侧无法 require。这里只装配纯模型/纯算法文件
 // （无 Kit 依赖），够加载 entry 服务的单测用；需要别的符号时请用 options.mocks 覆盖。
 const COMMON_MODEL_FILES = [
+  'common/src/main/ets/workflow/RunErrors.ets',
   'common/src/main/ets/models/AgentJobModels.ets',
   'common/src/main/ets/models/AgentMemoryModels.ets',
   'common/src/main/ets/models/ConversationSnapshotModels.ets',

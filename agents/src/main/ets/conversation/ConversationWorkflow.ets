@@ -78,6 +78,8 @@ import { NullRunEventSink } from '../core/dispatch/RunEventSink';
 import type { RunEventSink } from '../core/dispatch/RunEventSink';
 import { ConversationReviewHandler } from './ConversationReviewHandler';
 import { ConversationNoteHandler } from './ConversationNoteHandler';
+import { isCancellationError } from 'common';
+import { SettledReplyError } from './ConversationState';
 import { ConversationReplyHandler } from './ConversationReplyHandler';
 import type { ImageNoteReplyResult } from './ConversationReplyHandler';
 import type { IConversationNodeHost } from './ConversationNodeHost';
@@ -242,9 +244,10 @@ export class ConversationWorkflow implements IConversationDraftWorkflowHost, ICo
       await graph.run(initial);
     } catch (error) {
       const message: string = ConversationWorkflow.errorMessage(error);
-      terminalOutcome = message.indexOf('CONVERSATION_CANCELLED') >= 0 ? 'cancelled' : 'failed';
+      terminalOutcome = error instanceof SettledReplyError ? error.outcome : this.failureOutcome(error);
       terminalReason = message;
       this.reportRunError(runRef, error);
+      if (error instanceof SettledReplyError) { return Promise.reject(error); }
       throw new Error(message);
     } finally {
       this.emitRunEvent(runRef.runId, CONVERSATION_EVENT_TERMINAL,
@@ -651,8 +654,9 @@ export class ConversationWorkflow implements IConversationDraftWorkflowHost, ICo
     ref: ConversationRunRef,
     error: Object,
     outcome?: ChatMessageOutcome,
+    existingId?: number,
   ): void {
-    const messageId: number = this.cbs.addAiMsgEmpty(ref, this.originFor(ref));
+    const messageId: number = existingId ?? this.cbs.addAiMsgEmpty(ref, this.originFor(ref));
     this.reportRunError(ref, error);
     if (messageId > 0) {
       this.cbs.finishAiMsg(ref, messageId, outcome ?? ConversationWorkflow.failureOutcome(error));
@@ -849,8 +853,9 @@ export class ConversationWorkflow implements IConversationDraftWorkflowHost, ICo
   }
 
   private static errorMessage(e: Object): string {
-    if (e instanceof Error && e.message.length > 0) {
-      return e.message;
+    const message: string = (e as Error).message;
+    if (typeof message === 'string' && message.length > 0) {
+      return message;
     }
     return JSON.stringify(e);
   }
@@ -890,6 +895,7 @@ export class ConversationWorkflow implements IConversationDraftWorkflowHost, ICo
   }
 
   private static failureOutcome(error: Object): ChatMessageOutcome {
+    if (isCancellationError(error) || ConversationWorkflow.errorMessage(error) === 'CONVERSATION_CANCELLED') { return 'cancelled'; }
     return ConversationWorkflow.isNetworkError(error) ? 'interrupted' : 'failed';
   }
 

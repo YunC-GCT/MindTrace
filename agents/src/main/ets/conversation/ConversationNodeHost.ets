@@ -69,7 +69,7 @@ export interface IConversationNodeHost {
     origin?: ChatMessageOrigin,
     outcome?: ChatMessageOutcome,
   ): Promise<void>;
-  finishRunFailure(ref: ConversationRunRef, error: Object, outcome?: ChatMessageOutcome): void;
+  finishRunFailure(ref: ConversationRunRef, error: Object, outcome?: ChatMessageOutcome, existingId?: number): void;
   safeSaveUserMessage(ref: ConversationRunRef, content: string): Promise<void>;
   safeSaveAssistantMessage(ref: ConversationRunRef, content: string, messageId: number): Promise<void>;
   safeGetStructuredContextForNoteGeneration(

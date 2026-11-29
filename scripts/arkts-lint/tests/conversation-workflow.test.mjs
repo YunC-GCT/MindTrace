@@ -31,6 +31,8 @@ const LOG_STUB = 'class Logger {'
   + '}\nclass LlmError extends Error {}\n';
 const errorHarness = ts.transpileModule(
   LOG_STUB
+    + withoutImports(state)
+    + withoutImports(read('common/src/main/ets/workflow/RunErrors.ets'))
     + withoutImports(read('common/src/main/ets/llm/LlmErrorBodyFormatter.ets'))
     + withoutImports(read('common/src/main/ets/utils/NoteRetrievalQuery.ets'))
     + withoutImports(read('common/src/main/ets/utils/CitationText.ets'))
@@ -341,7 +343,8 @@ async function runTiming(mode) {
   globalThis.__mindtraceLogs = [];
   const instance = timingInstance(mode);
   const ref = { sessionId: 'sabc123', runId: 'rdef456' };
-  await instance.replyHandler.handleStream(ref, '', '', '解释极限', undefined, undefined);
+  const pending = instance.replyHandler.handleStream(ref, '', '', '解释极限', undefined, undefined);
+  if (mode === 'recover-fail') await assert.rejects(pending); else await pending;
   return (globalThis.__mindtraceLogs ?? []).filter((line) => line.msg.startsWith('[StreamTiming]'));
 }
 

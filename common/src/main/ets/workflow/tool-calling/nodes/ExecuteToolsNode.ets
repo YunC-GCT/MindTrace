@@ -28,6 +28,7 @@ export class ExecuteToolsNode {
     const result: LlmCallResult | undefined = input.lastResult;
     const toolCalls: LlmToolCall[] | undefined = input.toolCalls;
     if (result !== undefined && toolCalls !== undefined && toolCalls.length > 0) {
+      input.control.reserve(input.stepCount, toolCalls.length);
       const assistantMessage: ChatMessage = {
         role: 'assistant',
         content: '',
@@ -35,9 +36,11 @@ export class ExecuteToolsNode {
       };
       messages.push(assistantMessage);
       for (const call of toolCalls) {
+        input.control.check();
         const startedAt: number = Date.now();
         const toolResult: ToolResult = await ToolExecutionGuard.execute(
-          this.registry, call.function.name, call.function.arguments);
+          this.registry, call.function.name, call.function.arguments, undefined, input.control.token);
+        input.control.check();
         const fitted: ToolBudgetResult = fitToolResult(toolResult.content, TOOL_RESULT_MAX_CHARS);
         toolLog.info('tool name=' + call.function.name + ' ok=' + (toolResult.ok ? '1' : '0')
           + ' ms=' + (Date.now() - startedAt).toString()
@@ -53,6 +56,7 @@ export class ExecuteToolsNode {
       }
     }
     const next: ToolCallingState = {
+      control: input.control,
       messages: messages,
       definitions: input.definitions,
       maxSteps: input.maxSteps,
