@@ -229,7 +229,9 @@ test('NoteEvidenceService does not pass forged citations through an empty eviden
     '没有证据但模型写了 [noteId=forged version=99]。',
   );
 
-  assert.equal(sanitized, '没有证据但模型写了 [noteId=forged version=99]。');
+  assert.equal(sanitized, '没有证据但模型写了 [未验证引用]。');
+  const disabled = service.createStreamFilter(undefined);
+  assert.equal(disabled.push('[noteId=example version=1]'), '[noteId=example version=1]');
   assert.equal(strict, '没有证据但模型写了 [未验证引用]。');
 });
 

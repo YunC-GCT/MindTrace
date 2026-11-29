@@ -21,7 +21,7 @@ export interface NoteEvidenceCitation {
   version: number;
   title: string;
   excerpt: string;
-  /** 笔记摘要；判定「能否回答」时用它代替正文开头，避免模板字干扰。缺省为空串。 */
+  /** 可选笔记元数据；采用判定与回复均使用已预算的 excerpt，而非另读摘要。 */
   summary?: string;
   role: NoteEvidenceRole;
   score: number;

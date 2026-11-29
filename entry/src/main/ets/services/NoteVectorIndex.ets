@@ -41,13 +41,21 @@ const MAX_ENTRIES: number = 20000;
 interface VectorEntry {
   chunkId: string;
   unitId: string;
+  noteVersion: number;
+  chunkText: string;
   values: number[];
 }
 
-export interface VectorHit {
-  unitId: string;
+export interface VectorChunkMatch {
   chunkId: string;
+  noteVersion: number;
+  chunkText: string;
   score: number;
+}
+
+export interface VectorHit extends VectorChunkMatch {
+  unitId: string;
+  additionalChunks?: VectorChunkMatch[];
 }
 
 export class NoteVectorIndex {
@@ -76,7 +84,8 @@ export class NoteVectorIndex {
     if (topK <= 0 || query.trim().length === 0) {
       return [];
     }
-    const all: VectorHit[] = await NoteVectorIndex.scanScores(store, query);
+    const chunks: Map<string, VectorChunkMatch[]> = new Map<string, VectorChunkMatch[]>();
+    const all: VectorHit[] = await NoteVectorIndex.scanScores(store, query, chunks, minScore);
     if (all.length === 0) {
       return [];
     }
@@ -98,7 +107,14 @@ export class NoteVectorIndex {
     }
     hits.sort((left: VectorHit, right: VectorHit): number => right.score - left.score);
     const ordered: VectorHit[] = await NoteVectorIndex.rerank(query, hits);
-    return ordered.slice(0, topK);
+    const ranked: VectorHit[] = ordered.slice(0, topK);
+    for (const hit of ranked) {
+      const matches: VectorChunkMatch[] = chunks.get(hit.unitId) ?? [];
+      hit.additionalChunks = matches.filter((m: VectorChunkMatch): boolean => m.chunkId !== hit.chunkId && m.score >= cutoff)
+        .sort((left: VectorChunkMatch, right: VectorChunkMatch): number => right.score - left.score
+          || left.chunkId.localeCompare(right.chunkId));
+    }
+    return ranked;
   }
 
   /** 余弦同领域压缩严重：只在头部无法区分时，对候选做交叉编码器重排。 */
@@ -154,7 +170,8 @@ export class NoteVectorIndex {
   }
 
   /** 全量扫描：每个 unit 取块内最高分，不做任何阈值过滤。 */
-  private static async scanScores(store: relationalStore.RdbStore, query: string): Promise<VectorHit[]> {
+  private static async scanScores(store: relationalStore.RdbStore, query: string,
+    chunks?: Map<string, VectorChunkMatch[]>, minScore: number = VECTOR_MIN_COSINE): Promise<VectorHit[]> {
     await NoteVectorIndex.ensureFresh(store, EmbeddingRuntime.activeModel());
     if (NoteVectorIndex.entries.length === 0) {
       return [];
@@ -168,8 +185,23 @@ export class NoteVectorIndex {
       const entry: VectorEntry = NoteVectorIndex.entries[i];
       const score: number = cosineSimilarity(queryVector, entry.values);
       const existing: VectorHit | undefined = best.get(entry.unitId);
+      if (existing !== undefined && score <= existing.score && (chunks === undefined || score < minScore)) {
+        continue;
+      }
+      const match: VectorHit = {
+          unitId: entry.unitId,
+          chunkId: entry.chunkId,
+          noteVersion: entry.noteVersion,
+          chunkText: entry.chunkText,
+          score: score,
+      };
       if (existing === undefined || score > existing.score) {
-        best.set(entry.unitId, { unitId: entry.unitId, chunkId: entry.chunkId, score: score });
+        best.set(entry.unitId, match);
+      }
+      if (chunks !== undefined && score >= minScore) {
+        const group: VectorChunkMatch[] = chunks.get(entry.unitId) ?? [];
+        group.push(match);
+        chunks.set(entry.unitId, group);
       }
     }
     return Array.from(best.values());
@@ -230,7 +262,7 @@ export class NoteVectorIndex {
     try {
       resultSet = await store.querySql(
         'SELECT e.chunk_id AS chunk_id, c.unit_id AS unit_id, e.vector_json AS vector_json, '
-          + 'c.title AS title, c.content AS content, k.summary AS summary '
+          + 'c.title AS title, c.content AS content, k.summary AS summary, k.version AS note_version '
           + 'FROM rag_embedding e INNER JOIN rag_chunk c ON c.id = e.chunk_id '
           + 'INNER JOIN knowledge_unit k ON k.id = c.unit_id '
           + 'WHERE e.model = ? LIMIT ?', [model, MAX_ENTRIES]);
@@ -241,9 +273,12 @@ export class NoteVectorIndex {
           continue;
         }
         const chunkId: string = resultSet.getString(resultSet.getColumnIndex('chunk_id'));
+        const chunkText: string = resultSet.getString(resultSet.getColumnIndex('content'));
         loaded.push({
           chunkId: chunkId,
           unitId: resultSet.getString(resultSet.getColumnIndex('unit_id')),
+          noteVersion: resultSet.getLong(resultSet.getColumnIndex('note_version')),
+          chunkText: chunkText,
           values: values,
         });
         // 重排用「标题 + 摘要」：正文开头多是「## 定义」这类模板字，既拖慢编码又不提供区分度。
@@ -251,7 +286,7 @@ export class NoteVectorIndex {
         const summary: string = resultSet.getString(resultSet.getColumnIndex('summary'));
         const rerankText: string = summary.trim().length > 0
           ? title + '：' + summary
-          : title + '：' + resultSet.getString(resultSet.getColumnIndex('content'));
+          : title + '：' + chunkText;
         loadedTexts.set(chunkId, rerankText);
       }
     } catch (error) {

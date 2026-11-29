@@ -592,7 +592,7 @@ export type {
 } from './ports/NoteEvidencePort';
 export type { CitationVersionRef, NoteEvidenceOptions } from './models/NoteEvidenceModels';
 export type {
-  NoteEvidenceSearchPort, NoteGraphNeighborhood, NoteGraphNode, NoteGraphPort,
+  NoteEvidenceCandidate, NoteEvidenceSearchPort, NoteGraphNeighborhood, NoteGraphNode, NoteGraphPort,
 } from './ports/NoteEvidenceDataPorts';
 
 // ========== 复习链端口（2026-11-03） ==========

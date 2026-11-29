@@ -26,6 +26,7 @@ interface ChunkRow {
   title: string;
   content: string;
   summary: string;
+  noteVersion: number;
 }
 
 export class NoteEmbeddingService {
@@ -49,25 +50,58 @@ export class NoteEmbeddingService {
       throw new Error('embedding count mismatch: chunks=' + chunks.length.toString()
         + ' vectors=' + vectors.length.toString());
     }
-    // 先删掉这些块的所有模型向量：切换模型后不留下无用的旧向量。
-    await store.executeSql(
-      'DELETE FROM rag_embedding WHERE chunk_id IN (SELECT id FROM rag_chunk WHERE unit_id = ?)', [unitId]);
-    const now: number = Date.now();
-    let written: number = 0;
-    for (let i = 0; i < chunks.length; i += 1) {
-      const chunk: ChunkRow = chunks[i];
-      const vector: EmbeddingVector = vectors[i];
-      const rowId: string = chunk.id + ':' + vector.model;
-      await store.executeSql(
-        'INSERT OR REPLACE INTO rag_embedding '
-          + '(id, chunk_id, provider, model, dimension, metric, vector_json, created_at, updated_at) '
-          + 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [rowId, chunk.id, vector.provider, vector.model, vector.values.length,
-          EMBEDDING_METRIC, JSON.stringify(vector.values), now, now]);
-      written += 1;
+    return await NoteEmbeddingService.writeCurrentVectors(store, unitId, chunks, vectors);
+  }
+
+  /** 模型调用不持锁；回写时在同一写事务内校验版本、替换向量。 */
+  private static async writeCurrentVectors(store: relationalStore.RdbStore, unitId: string,
+    chunks: ChunkRow[], vectors: EmbeddingVector[]): Promise<number> {
+    const transaction: relationalStore.Transaction = await store.createTransaction({
+      transactionType: relationalStore.TransactionType.IMMEDIATE,
+    });
+    try {
+      const current: boolean = await NoteEmbeddingService.isCurrentVersion(transaction, unitId, chunks[0].noteVersion);
+      if (!current) {
+        await transaction.rollback();
+        return 0;
+      }
+      // 模型切换后不留下旧模型向量；整篇要么替换成功，要么不写。
+      await transaction.execute(
+        'DELETE FROM rag_embedding WHERE chunk_id IN (SELECT id FROM rag_chunk WHERE unit_id = ?)', [unitId]);
+      const now: number = Date.now();
+      for (let i = 0; i < chunks.length; i += 1) {
+        const chunk: ChunkRow = chunks[i];
+        const vector: EmbeddingVector = vectors[i];
+        const rowId: string = chunk.id + ':' + vector.model;
+        await transaction.execute(
+          'INSERT OR REPLACE INTO rag_embedding '
+            + '(id, chunk_id, provider, model, dimension, metric, vector_json, created_at, updated_at) '
+            + 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          [rowId, chunk.id, vector.provider, vector.model, vector.values.length,
+            EMBEDDING_METRIC, JSON.stringify(vector.values), now, now]);
+      }
+      await transaction.commit();
+    } catch (error) {
+      try {
+        await transaction.rollback();
+      } catch (rollbackError) {
+        console.warn('embedding rollback failed: ' + (rollbackError as Error).message);
+      }
+      throw new Error('embedding write failed: ' + (error as Error).message);
     }
     NoteVectorIndex.invalidate();
-    return written;
+    return chunks.length;
+  }
+
+  private static async isCurrentVersion(transaction: relationalStore.Transaction, unitId: string,
+    expected: number): Promise<boolean> {
+    const resultSet: relationalStore.ResultSet = await transaction.querySql(
+      'SELECT version FROM knowledge_unit WHERE id = ?', [unitId]);
+    try {
+      return resultSet.goToFirstRow() && resultSet.getLong(resultSet.getColumnIndex('version')) === expected;
+    } finally {
+      resultSet.close();
+    }
   }
 
   /** 补建缺失向量的笔记；按 unit 逐个重建，返回写入行数。 */
@@ -126,7 +160,7 @@ export class NoteEmbeddingService {
     let resultSet: relationalStore.ResultSet | undefined = undefined;
     try {
       resultSet = await store.querySql(
-        'SELECT c.id AS id, c.title AS title, c.content AS content, k.summary AS summary '
+        'SELECT c.id AS id, c.title AS title, c.content AS content, k.summary AS summary, k.version AS note_version '
           + 'FROM rag_chunk c INNER JOIN knowledge_unit k ON k.id = c.unit_id '
           + 'WHERE c.unit_id = ? ORDER BY c.chunk_index ASC', [unitId]);
       while (resultSet.goToNextRow()) {
@@ -135,6 +169,7 @@ export class NoteEmbeddingService {
           title: resultSet.getString(resultSet.getColumnIndex('title')),
           content: resultSet.getString(resultSet.getColumnIndex('content')),
           summary: resultSet.getString(resultSet.getColumnIndex('summary')),
+          noteVersion: resultSet.getLong(resultSet.getColumnIndex('note_version')),
         });
       }
     } catch (error) {
