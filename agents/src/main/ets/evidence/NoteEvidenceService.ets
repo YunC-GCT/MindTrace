@@ -16,6 +16,7 @@
 import type {
   CitationVersionRef,
   NoteDetail,
+  NoteEvidenceCandidate,
   NoteEvidenceOptions,
   NoteEvidencePort,
   NoteEvidenceSearchPort,
@@ -80,20 +81,23 @@ export class NoteEvidenceService implements NoteEvidencePort {
     if (normalizedQuery.length === 0) {
       return NoteEvidenceService.emptyContext(normalizedQuery, topK, 'empty-query');
     }
-    let citations: NoteEvidenceCitation[] = [];
+    let candidates: NoteEvidenceCandidate[] = [];
     try {
-      citations = await this.search.search(normalizedQuery, topK, options);
+      candidates = await this.search.search(normalizedQuery, topK, options);
     } catch (e) {
       return NoteEvidenceService.degradedContext(normalizedQuery, topK, 'search-failed');
     }
-    if (citations.length === 0) {
+    if (candidates.length === 0) {
       return NoteEvidenceService.emptyContext(normalizedQuery, topK, 'no-match');
     }
     const budget: number = NoteEvidenceService.clampContextChars(options?.maxContextChars);
     const relations: NoteEvidenceRelation[] = [];
-    const directCount: number = citations.length;
-    citations = NoteEvidenceService.capCitations(citations);
-    const trimmedDirect: boolean = NoteEvidenceService.budgetDirectEvidence(citations, relations, budget);
+    const directCount: number = candidates.length;
+    let citations: NoteEvidenceCitation[] = NoteEvidenceService.capCitations(candidates)
+      .map((item: NoteEvidenceCitation): NoteEvidenceCitation => copyNoteEvidenceCitation(item));
+    const trimmedPrimary: boolean = NoteEvidenceService.budgetDirectEvidence(citations, relations, budget);
+    const trimmedExtra: boolean = NoteEvidenceService.appendExtraEvidence(citations, candidates, budget);
+    const trimmedDirect: boolean = trimmedPrimary || trimmedExtra;
     if (citations.length === 0) {
       return NoteEvidenceService.emptyContext(normalizedQuery, topK, 'budget-truncated');
     }
@@ -423,6 +427,26 @@ export class NoteEvidenceService implements NoteEvidencePort {
       truncated = true;
     }
     return truncated;
+  }
+
+  /** 保住主段和已有笔记的名额后，再以笔记名次、块分数填入完整附加段。 */
+  private static appendExtraEvidence(citations: NoteEvidenceCitation[], candidates: NoteEvidenceCandidate[],
+    budget: number): boolean {
+    let remaining: number = budget - NoteEvidenceService.formatContext(citations, []).length;
+    let trimmed: boolean = false;
+    for (let i = 0; i < citations.length; i++) {
+      const extra: string[] = candidates[i].additionalExcerpts ?? [];
+      for (const part of extra) {
+        const segment: string = '\n…\n' + part;
+        if (segment.length <= remaining) {
+          citations[i].excerpt += segment;
+          remaining -= segment.length;
+        } else {
+          trimmed = true;
+        }
+      }
+    }
+    return trimmed;
   }
 
   /** 图谱只用剩余预算，不改变判定阶段已经使用的直接证据。 */

@@ -195,3 +195,8 @@ _answer 里出现的 `[noteId=...]` 必须落在 citations 内_（现有 `saniti
 - 模拟器：`RagSingleChunkDevice`（Pura 90，固定向量，不调用外部 LLM），`Tests run: 1, Failure: 0, Error: 0, Pass: 1`。使用真实 RDB、证据组合根和流式回复提示词构造器；写入 3 个块，断言注入第 3 块而非首块；再写 v2，按原引用读回 v1。验证的是端上服务路径，不是 UI 点击或真实生成质量。
 - 端测范围：全量 `entry@ohosTest assembleHap` 因既有旧测试引用已迁移的 `ConversationIdentity` / `ModelRouter` 等失败。本次在独立临时副本以仅导入本用例的 Hypium 入口构建测试包；未从仓库总入口移除任何用例。运行：`hdc shell aa test -b com.example.mindtrace -m entry_test -s unittest OpenHarmonyTestRunner -s class RagSingleChunkDevice -w 90`。
 - 真机小艺 A2A：未验收；无物理设备时 `a2a_smoke.py` 返回 `ok: false`，无 `reply_text`。模拟器结果不代替真机结果。
+
+## 13. 同篇多段与离线证据（#256、#257）
+
+- #256：一篇笔记仍以最佳块投一次向量票。附带同样达到原检索门槛的其他块，逐块复核版本与原文；先保障各笔记的主证据，再按笔记排名、块相关度稳定补入能完整容纳的附加段。判定和生成共享最终摘录，引用不拆分。
+- #257：在已召回笔记的当前正文上，用实际词面通道的查询词或实际命中的数学签名核对原文位置；无可靠位置仍显式降级，空证据不引用。不改变召回权重、切块或补建入口，不以小艺或真实模型效果作为本期验收。

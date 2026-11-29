@@ -7,19 +7,19 @@
  * 依赖: @kit.ArkData、common（ToolCatalog / NoteReadPort）、./RagRetrievalService
  *
  * 数据流:
- *   NoteEvidenceService（agents） → 本适配器 → FTS / 工具 → NoteEvidenceCitation
+ *   NoteEvidenceService（agents） → 本适配器 → FTS / 工具 → NoteEvidenceCandidate
  */
 import { relationalStore } from '@kit.ArkData';
 import { DatabaseHelper, ToolCatalog, ToolRegistry, ToolResult } from 'common';
 import type {
   NoteDetail,
-  NoteEvidenceCitation,
+  NoteEvidenceCandidate,
   NoteEvidenceOptions,
   NoteEvidenceSearchPort,
   NoteReadPort,
 } from 'common';
 import { RagHit, RagRetrievalService } from './RagRetrievalService';
-import type { VectorHit } from './NoteVectorIndex';
+import type { VectorChunkMatch, VectorHit } from './NoteVectorIndex';
 
 const EVIDENCE_TOOL_NAME: string = 'note_query_rag';
 const EVIDENCE_EXCERPT_LIMIT: number = 160;
@@ -42,9 +42,9 @@ export class RagNoteEvidenceSearch implements NoteEvidenceSearchPort {
     this.readPort = readPort;
   }
 
-  async search(query: string, topK: number, options?: NoteEvidenceOptions): Promise<NoteEvidenceCitation[]> {
+  async search(query: string, topK: number, options?: NoteEvidenceOptions): Promise<NoteEvidenceCandidate[]> {
     // R3：优先用本地 FTS 检索（自管 note_fts，trigram/LIKE），失败或无命中回退既有 note.search。
-    const ragCitations: NoteEvidenceCitation[] | undefined = await this.queryHitsByFts(query, topK, options);
+    const ragCitations: NoteEvidenceCandidate[] | undefined = await this.queryHitsByFts(query, topK, options);
     if (ragCitations !== undefined && ragCitations.length > 0) {
       return ragCitations;
     }
@@ -74,7 +74,7 @@ export class RagNoteEvidenceSearch implements NoteEvidenceSearchPort {
   }
 
   /**
-   * R3：本地 FTS 召回 → join knowledge_unit（取 version）→ NoteEvidenceCitation。
+   * R3：本地 FTS 召回 → join knowledge_unit（取 version）→ NoteEvidenceCandidate。
    * 返回 undefined 表示「无法使用 FTS」（表未就绪/查询异常），调用方回退 note.search；
    * 返回空数组表示 FTS 可用但无命中。
    */
@@ -82,7 +82,7 @@ export class RagNoteEvidenceSearch implements NoteEvidenceSearchPort {
     query: string,
     topK: number,
     options?: NoteEvidenceOptions,
-  ): Promise<NoteEvidenceCitation[] | undefined> {
+  ): Promise<NoteEvidenceCandidate[] | undefined> {
     const store: relationalStore.RdbStore | null = DatabaseHelper.getStore();
     if (store === null) {
       return undefined;
@@ -108,7 +108,7 @@ export class RagNoteEvidenceSearch implements NoteEvidenceSearchPort {
     }
     const subjectFilter: string = options !== undefined && options.subject !== undefined ? options.subject.trim() : '';
     const chapterFilter: string = options !== undefined && options.chapter !== undefined ? options.chapter.trim() : '';
-    const citations: NoteEvidenceCitation[] = [];
+    const citations: NoteEvidenceCandidate[] = [];
     for (const hit of hits) {
       let row: NoteEvidenceRow | undefined = undefined;
       for (const candidate of rows) {
@@ -128,15 +128,25 @@ export class RagNoteEvidenceSearch implements NoteEvidenceSearchPort {
       }
       // 位置 ID 会在编辑后复用；只接受同版本回取正文中的原文。
       const match: VectorHit | undefined = hit.vectorMatch;
-      const located: boolean = match !== undefined && match.noteVersion === row.version
-        && match.chunkText.trim().length > 0 && row.content.indexOf(match.chunkText) >= 0;
+      const located: boolean = match !== undefined && RagNoteEvidenceSearch.matchesVersion(match, row);
       const fallback: string = located ? '' : RagNoteEvidenceSearch.buildExcerpt(row.content, row.summary);
       const excerpt: string = located && match !== undefined ? match.chunkText
         : (fallback.length > 0 ? UNLOCATED_EXCERPT_LABEL + fallback : '');
       if (excerpt.length === 0) {
         continue;
       }
+      const extras: string[] = [];
+      if (located && match !== undefined && match.additionalChunks !== undefined) {
+        const seen: Set<string> = new Set<string>([excerpt]);
+        for (const part of match.additionalChunks) {
+          if (!seen.has(part.chunkText) && RagNoteEvidenceSearch.matchesVersion(part, row)) {
+            extras.push(part.chunkText);
+            seen.add(part.chunkText);
+          }
+        }
+      }
       citations.push({
+        additionalExcerpts: extras,
         noteId: row.noteId,
         version: row.version,
         title: row.title,
@@ -150,6 +160,10 @@ export class RagNoteEvidenceSearch implements NoteEvidenceSearchPort {
       });
     }
     return citations;
+  }
+
+  private static matchesVersion(part: VectorChunkMatch, row: NoteEvidenceRow): boolean {
+    return part.noteVersion === row.version && part.chunkText.trim().length > 0 && row.content.includes(part.chunkText);
   }
 
   private async queryLiveRows(store: relationalStore.RdbStore, unitIds: string[]): Promise<NoteEvidenceRow[]> {
@@ -208,8 +222,8 @@ export class RagNoteEvidenceSearch implements NoteEvidenceSearchPort {
     });
   }
 
-  private static parseHits(content: string): NoteEvidenceCitation[] {
-    const citations: NoteEvidenceCitation[] = [];
+  private static parseHits(content: string): NoteEvidenceCandidate[] {
+    const citations: NoteEvidenceCandidate[] = [];
     let parsed: Record<string, Object>;
     try {
       parsed = JSON.parse(content) as Record<string, Object>;

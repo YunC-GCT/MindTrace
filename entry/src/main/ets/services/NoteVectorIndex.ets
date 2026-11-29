@@ -46,12 +46,16 @@ interface VectorEntry {
   values: number[];
 }
 
-export interface VectorHit {
-  unitId: string;
+export interface VectorChunkMatch {
   chunkId: string;
   noteVersion: number;
   chunkText: string;
   score: number;
+}
+
+export interface VectorHit extends VectorChunkMatch {
+  unitId: string;
+  additionalChunks?: VectorChunkMatch[];
 }
 
 export class NoteVectorIndex {
@@ -80,7 +84,8 @@ export class NoteVectorIndex {
     if (topK <= 0 || query.trim().length === 0) {
       return [];
     }
-    const all: VectorHit[] = await NoteVectorIndex.scanScores(store, query);
+    const chunks: Map<string, VectorChunkMatch[]> = new Map<string, VectorChunkMatch[]>();
+    const all: VectorHit[] = await NoteVectorIndex.scanScores(store, query, chunks, minScore);
     if (all.length === 0) {
       return [];
     }
@@ -102,7 +107,14 @@ export class NoteVectorIndex {
     }
     hits.sort((left: VectorHit, right: VectorHit): number => right.score - left.score);
     const ordered: VectorHit[] = await NoteVectorIndex.rerank(query, hits);
-    return ordered.slice(0, topK);
+    const ranked: VectorHit[] = ordered.slice(0, topK);
+    for (const hit of ranked) {
+      const matches: VectorChunkMatch[] = chunks.get(hit.unitId) ?? [];
+      hit.additionalChunks = matches.filter((m: VectorChunkMatch): boolean => m.chunkId !== hit.chunkId && m.score >= cutoff)
+        .sort((left: VectorChunkMatch, right: VectorChunkMatch): number => right.score - left.score
+          || left.chunkId.localeCompare(right.chunkId));
+    }
+    return ranked;
   }
 
   /** 余弦同领域压缩严重：只在头部无法区分时，对候选做交叉编码器重排。 */
@@ -158,7 +170,8 @@ export class NoteVectorIndex {
   }
 
   /** 全量扫描：每个 unit 取块内最高分，不做任何阈值过滤。 */
-  private static async scanScores(store: relationalStore.RdbStore, query: string): Promise<VectorHit[]> {
+  private static async scanScores(store: relationalStore.RdbStore, query: string,
+    chunks?: Map<string, VectorChunkMatch[]>, minScore: number = VECTOR_MIN_COSINE): Promise<VectorHit[]> {
     await NoteVectorIndex.ensureFresh(store, EmbeddingRuntime.activeModel());
     if (NoteVectorIndex.entries.length === 0) {
       return [];
@@ -172,14 +185,23 @@ export class NoteVectorIndex {
       const entry: VectorEntry = NoteVectorIndex.entries[i];
       const score: number = cosineSimilarity(queryVector, entry.values);
       const existing: VectorHit | undefined = best.get(entry.unitId);
-      if (existing === undefined || score > existing.score) {
-        best.set(entry.unitId, {
+      if (existing !== undefined && score <= existing.score && (chunks === undefined || score < minScore)) {
+        continue;
+      }
+      const match: VectorHit = {
           unitId: entry.unitId,
           chunkId: entry.chunkId,
           noteVersion: entry.noteVersion,
           chunkText: entry.chunkText,
           score: score,
-        });
+      };
+      if (existing === undefined || score > existing.score) {
+        best.set(entry.unitId, match);
+      }
+      if (chunks !== undefined && score >= minScore) {
+        const group: VectorChunkMatch[] = chunks.get(entry.unitId) ?? [];
+        group.push(match);
+        chunks.set(entry.unitId, group);
       }
     }
     return Array.from(best.values());

@@ -224,3 +224,27 @@ test('工具兜底：无块定位的摘录显式降级，纯空白不产生引�
   const citations = await new RagNoteEvidenceSearch().search(QUERY, 3);
   assert.deepEqual(Array.from(citations, (c) => [c.noteId, c.version, c.excerpt]), [['a', 2, '【降级摘录：未定位命中块】工具摘录']]);
 });
+
+test('#256 同篇两段进入实际模型请求；小预算保主段，版本引用仍唯一', async (t) => {
+  const { db, service, calls, answer } = createFixture(t);
+  const other = ('另一个必要条件：对任意开覆盖取有限子集。' + '只在第二块出现。'.repeat(60)).slice(0, 400);
+  db.prepare("UPDATE rag_chunk SET content=? WHERE id='n1:c1'").run(other);
+  db.prepare("UPDATE knowledge_unit SET content=? WHERE id='n1'").run(FIRST + other + THIRD);
+  db.exec("UPDATE rag_embedding SET vector_json='[0.8,0.6]' WHERE chunk_id='n1:c1'");
+  for (const budget of [2400, 400, 400]) {
+    calls.length = 0;
+    const ctx = await service.build(QUERY, { graphMode: 'none', maxContextChars: budget });
+    await answer(ctx);
+    const expected = budget === 400 ? THIRD : THIRD + '\n…\n' + other;
+    assert.equal(ctx.citations[0].excerpt, expected);
+    assert.ok(ctx.contextText.length <= budget);
+    assert.equal(calls.length, 2);
+    for (const request of calls) {
+      const prompt = request.messages.map(m => m.content).join('\n');
+      assert.ok(prompt.includes(expected));
+      assert.equal(prompt.includes(other.slice(0, 12)), budget !== 400);
+      assert.ok(!prompt.includes(FIRST.slice(0, 20)));
+    }
+    assert.deepEqual(service.formatSources(ctx).match(/\[noteId=n1 version=7\]/g), ['[noteId=n1 version=7]']);
+  }
+});
