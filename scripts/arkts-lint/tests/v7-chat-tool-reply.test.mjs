@@ -1,5 +1,5 @@
 // 路径: scripts/arkts-lint/tests/v7-chat-tool-reply.test.mjs
-// 职责: Chat 工具回复默认关闭、tool_reply 接线与 ToolLoop 目录。
+// 职责: Chat 工具回复默认开启、按意图触发、tool_reply 接线与 ToolLoop 目录。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -34,13 +34,15 @@ test('ConversationWorkflow 有 tool_reply 节点且只在开关开启时接线',
   assert.match(workflow, /return 'tool_reply'/);
   const replyHandler = read('agents/src/main/ets/conversation/ConversationReplyHandler.ets');
   assert.match(replyHandler, /useTools: boolean = false/);
-  assert.match(replyHandler, /toolReply\.complete\(/);
   // 流式工具链：tool_reply 节点走 handleStream(..., true)，端口提供 stream()
   assert.match(replyHandler, /toolPort\.stream\(/);
   const ports = read('agents/src/main/ets/conversation/ConversationWorkflowPorts.ets');
   assert.match(ports, /stream\(context: ReplyContext, sink: ReplyEventSink/);
   assert.match(workflow, /handleStream\([\s\S]*?true,\s*\)/);
-  assert.match(ports, /interface IConversationToolPort/);
+  const appToolPort = ports.match(/export interface IConversationToolPort \{([^}]+)\}/)?.[1] ?? '';
+  assert.match(appToolPort, /stream\(/);
+  assert.doesNotMatch(appToolPort, /complete\(/);
+  assert.match(ports, /loop\.runStreaming\(/);
   assert.match(ports, /class ConversationToolAdapter implements IConversationToolPort/);
   assert.match(ports, /ToolCatalog\.createReadOnlyRegistry\(\)/);
   assert.match(ports, /new ToolLoop\(new LlmClient\(\)\)/);

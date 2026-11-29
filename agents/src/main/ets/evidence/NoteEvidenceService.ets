@@ -16,6 +16,7 @@
 import type {
   CitationVersionRef,
   NoteDetail,
+  NoteEvidenceCandidate,
   NoteEvidenceOptions,
   NoteEvidencePort,
   NoteEvidenceSearchPort,
@@ -24,7 +25,7 @@ import type {
   NoteGraphPort,
   NoteReadPort,
 } from 'common';
-import { markdownToPlainText, NoteRetrievalQuery } from 'common';
+import { copyNoteEvidenceCitation, markdownToPlainText, NoteRetrievalQuery } from 'common';
 import { defaultEvidencePolicy } from 'common';
 import type {
   EvidenceCandidateRef,
@@ -80,14 +81,25 @@ export class NoteEvidenceService implements NoteEvidencePort {
     if (normalizedQuery.length === 0) {
       return NoteEvidenceService.emptyContext(normalizedQuery, topK, 'empty-query');
     }
-    let citations: NoteEvidenceCitation[] = [];
+    let candidates: NoteEvidenceCandidate[] = [];
     try {
-      citations = await this.search.search(normalizedQuery, topK, options);
+      candidates = await this.search.search(normalizedQuery, topK, options);
     } catch (e) {
       return NoteEvidenceService.degradedContext(normalizedQuery, topK, 'search-failed');
     }
-    if (citations.length === 0) {
+    if (candidates.length === 0) {
       return NoteEvidenceService.emptyContext(normalizedQuery, topK, 'no-match');
+    }
+    const budget: number = NoteEvidenceService.clampContextChars(options?.maxContextChars);
+    const relations: NoteEvidenceRelation[] = [];
+    const directCount: number = candidates.length;
+    let citations: NoteEvidenceCitation[] = NoteEvidenceService.capCitations(candidates)
+      .map((item: NoteEvidenceCitation): NoteEvidenceCitation => copyNoteEvidenceCitation(item));
+    const trimmedPrimary: boolean = NoteEvidenceService.budgetDirectEvidence(citations, relations, budget);
+    const trimmedExtra: boolean = NoteEvidenceService.appendExtraEvidence(citations, candidates, budget);
+    const trimmedDirect: boolean = trimmedPrimary || trimmedExtra;
+    if (citations.length === 0) {
+      return NoteEvidenceService.emptyContext(normalizedQuery, topK, 'budget-truncated');
     }
     // 采用判定：候选是否真的能回答这个问题，由策略决定是否交给判定端口。
     // 放在这里而不是检索实现里，工具兜底路径的候选也会被同一套策略约束。
@@ -98,7 +110,7 @@ export class NoteEvidenceService implements NoteEvidencePort {
     if (policy.useJudge && this.judge !== undefined) {
       const candidates: EvidenceCandidateRef[] = [];
       for (const citation of citations) {
-        candidates.push({ noteId: citation.noteId, text: NoteEvidenceService.judgeText(citation) });
+        candidates.push({ noteId: citation.noteId, text: citation.title + '：' + citation.excerpt });
       }
       let judgement: EvidenceJudgement;
       try {
@@ -124,9 +136,9 @@ export class NoteEvidenceService implements NoteEvidencePort {
         return NoteEvidenceService.emptyContext(normalizedQuery, topK, 'no-match', rejected);
       }
     }
-    const relations: NoteEvidenceRelation[] = [];
+    const adoptedCount: number = citations.length;
     let degraded: boolean = false;
-    let reason: string = '';
+    let reason: string = trimmedDirect || directCount > EVIDENCE_MAX_CITATIONS ? 'budget-truncated' : '';
     const graphMode: 'neighborhood' | 'prerequisite-incoming' | 'none' =
       options?.graphMode === undefined ? 'neighborhood' : options.graphMode;
     if (graphMode !== 'none') {
@@ -144,8 +156,7 @@ export class NoteEvidenceService implements NoteEvidencePort {
     citations = NoteEvidenceService.capCitations(citations);
     NoteEvidenceService.filterRelationsForCitations(relations, citations);
     NoteEvidenceService.refreshCitationRoles(citations, relations);
-    const budget: number = NoteEvidenceService.clampContextChars(options?.maxContextChars);
-    if (NoteEvidenceService.trimToBudget(citations, relations, budget) && reason.length === 0) {
+    if (NoteEvidenceService.trimGraphToBudget(citations, relations, budget, adoptedCount) && reason.length === 0) {
       reason = 'budget-truncated';
     }
     const context: NoteEvidenceContext = {
@@ -159,12 +170,6 @@ export class NoteEvidenceService implements NoteEvidencePort {
       rejected: rejected,
     };
     return context;
-  }
-
-  /** 判定输入：标题 + 摘要，摘要缺失才退回摘录。 */
-  private static judgeText(citation: NoteEvidenceCitation): string {
-    const summary: string = citation.summary === undefined ? '' : citation.summary.trim();
-    return citation.title + '：' + (summary.length > 0 ? summary : citation.excerpt);
   }
 
   private static candidateIds(candidates: EvidenceCandidateRef[]): string[] {
@@ -213,9 +218,6 @@ export class NoteEvidenceService implements NoteEvidencePort {
 
   // 清洗模型正文里的虚构引用: 允许集外的 [noteId=...] 替换为未验证标记
   sanitizeAnswer(context: NoteEvidenceContext, answer: string): string {
-    if (context.citations.length === 0) {
-      return answer;
-    }
     const filter: NoteEvidenceStreamFilter = this.createStreamFilter(context);
     return filter.push(answer) + filter.flush();
   }
@@ -233,7 +235,7 @@ export class NoteEvidenceService implements NoteEvidencePort {
         NoteEvidenceService.addUniqueRef(allowed, citation.noteId, citation.version);
       }
     }
-    return new NoteEvidenceStreamFilter(allowed, false);
+    return new NoteEvidenceStreamFilter(allowed, context !== undefined);
   }
 
   createStrictStreamFilter(citations: NoteEvidenceCitation[]): NoteEvidenceStreamFilter {
@@ -400,18 +402,60 @@ export class NoteEvidenceService implements NoteEvidencePort {
     return value;
   }
 
-  /** 044 R4：按字符预算从尾部裁引用与关系；返回是否发生了截断。 */
-  private static trimToBudget(citations: NoteEvidenceCitation[], relations: NoteEvidenceRelation[],
+  /** 直接证据先排序裁尾；只剩首条时按剩余空间裁原文，避免答案完全丢失。 */
+  private static budgetDirectEvidence(citations: NoteEvidenceCitation[], relations: NoteEvidenceRelation[],
     budget: number): boolean {
     let truncated: boolean = false;
-    while (citations.length > 0
-      && NoteEvidenceService.formatContext(citations, relations).length > budget) {
+    while (citations.length > 1 && NoteEvidenceService.formatContext(citations, relations).length > budget) {
+      citations.pop();
+      truncated = true;
+    }
+    const excess: number = NoteEvidenceService.formatContext(citations, relations).length - budget;
+    if (citations.length === 1 && excess > 0) {
+      const first: NoteEvidenceCitation = citations[0];
+      const remaining: number = first.excerpt.length - excess;
+      if (remaining > 0) {
+        const clipped: NoteEvidenceCitation = copyNoteEvidenceCitation(first);
+        clipped.excerpt = first.excerpt.substring(0, remaining);
+        citations[0] = clipped;
+      } else {
+        citations.pop();
+      }
+      truncated = true;
+    }
+    return truncated;
+  }
+
+  /** 保住主段和已有笔记的名额后，再以笔记名次、块分数填入完整附加段。 */
+  private static appendExtraEvidence(citations: NoteEvidenceCitation[], candidates: NoteEvidenceCandidate[],
+    budget: number): boolean {
+    let remaining: number = budget - NoteEvidenceService.formatContext(citations, []).length;
+    let trimmed: boolean = false;
+    for (let i = 0; i < citations.length; i++) {
+      const extra: string[] = candidates[i].additionalExcerpts ?? [];
+      for (const part of extra) {
+        const segment: string = '\n…\n' + part;
+        if (segment.length <= remaining) {
+          citations[i].excerpt += segment;
+          remaining -= segment.length;
+        } else {
+          trimmed = true;
+        }
+      }
+    }
+    return trimmed;
+  }
+
+  /** 图谱只用剩余预算，不改变判定阶段已经使用的直接证据。 */
+  private static trimGraphToBudget(citations: NoteEvidenceCitation[], relations: NoteEvidenceRelation[],
+    budget: number, directCount: number): boolean {
+    let truncated: boolean = false;
+    while (citations.length > directCount && NoteEvidenceService.formatContext(citations, relations).length > budget) {
       citations.pop();
       NoteEvidenceService.filterRelationsForCitations(relations, citations);
       truncated = true;
     }
-    while (relations.length > 0
-      && NoteEvidenceService.formatContext(citations, relations).length > budget) {
+    while (relations.length > 0 && NoteEvidenceService.formatContext(citations, relations).length > budget) {
       relations.pop();
       truncated = true;
     }

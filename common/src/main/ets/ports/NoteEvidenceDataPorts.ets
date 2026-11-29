@@ -27,8 +27,13 @@ export interface NoteGraphNeighborhood {
  * 证据检索：一次调用拿到可直接引用的 citations（含 version）。
  * 实现负责本地 FTS 优先、工具兜底的策略——调用方只关心结果。
  */
+export interface NoteEvidenceCandidate extends NoteEvidenceCitation {
+  /** 验过版本的其他命中段，只到预算阶段，不进入公开引用。 */
+  additionalExcerpts?: string[];
+}
+
 export interface NoteEvidenceSearchPort {
-  search(query: string, topK: number, options?: NoteEvidenceOptions): Promise<NoteEvidenceCitation[]>;
+  search(query: string, topK: number, options?: NoteEvidenceOptions): Promise<NoteEvidenceCandidate[]>;
 }
 
 /** 图谱扩展：只返回 accepted 边与可达节点；不做引用裁剪。 */

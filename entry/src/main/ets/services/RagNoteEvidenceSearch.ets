@@ -7,21 +7,24 @@
  * 依赖: @kit.ArkData、common（ToolCatalog / NoteReadPort）、./RagRetrievalService
  *
  * 数据流:
- *   NoteEvidenceService（agents） → 本适配器 → FTS / 工具 → NoteEvidenceCitation
+ *   NoteEvidenceService（agents） → 本适配器 → FTS / 工具 → NoteEvidenceCandidate
  */
 import { relationalStore } from '@kit.ArkData';
 import { DatabaseHelper, ToolCatalog, ToolRegistry, ToolResult } from 'common';
 import type {
   NoteDetail,
-  NoteEvidenceCitation,
+  NoteEvidenceCandidate,
   NoteEvidenceOptions,
   NoteEvidenceSearchPort,
   NoteReadPort,
 } from 'common';
+import { locateRagPassage } from './RagPassageLocator';
 import { RagHit, RagRetrievalService } from './RagRetrievalService';
+import type { VectorChunkMatch, VectorHit } from './NoteVectorIndex';
 
 const EVIDENCE_TOOL_NAME: string = 'note_query_rag';
 const EVIDENCE_EXCERPT_LIMIT: number = 160;
+const UNLOCATED_EXCERPT_LABEL: string = '【降级摘录：未定位命中块】';
 
 interface NoteEvidenceRow {
   noteId: string;
@@ -40,9 +43,9 @@ export class RagNoteEvidenceSearch implements NoteEvidenceSearchPort {
     this.readPort = readPort;
   }
 
-  async search(query: string, topK: number, options?: NoteEvidenceOptions): Promise<NoteEvidenceCitation[]> {
+  async search(query: string, topK: number, options?: NoteEvidenceOptions): Promise<NoteEvidenceCandidate[]> {
     // R3：优先用本地 FTS 检索（自管 note_fts，trigram/LIKE），失败或无命中回退既有 note.search。
-    const ragCitations: NoteEvidenceCitation[] | undefined = await this.queryHitsByFts(query, topK, options);
+    const ragCitations: NoteEvidenceCandidate[] | undefined = await this.queryHitsByFts(query, topK, options);
     if (ragCitations !== undefined && ragCitations.length > 0) {
       return ragCitations;
     }
@@ -68,11 +71,11 @@ export class RagNoteEvidenceSearch implements NoteEvidenceSearchPort {
     if (!result.ok) {
       throw new Error('note_query_rag failed: ' + result.content);
     }
-    return RagNoteEvidenceSearch.parseHits(result.content);
+    return await this.locateToolHits(query, RagNoteEvidenceSearch.parseHits(result.content));
   }
 
   /**
-   * R3：本地 FTS 召回 → join knowledge_unit（取 version）→ NoteEvidenceCitation。
+   * R3：本地 FTS 召回 → join knowledge_unit（取 version）→ NoteEvidenceCandidate。
    * 返回 undefined 表示「无法使用 FTS」（表未就绪/查询异常），调用方回退 note.search；
    * 返回空数组表示 FTS 可用但无命中。
    */
@@ -80,7 +83,7 @@ export class RagNoteEvidenceSearch implements NoteEvidenceSearchPort {
     query: string,
     topK: number,
     options?: NoteEvidenceOptions,
-  ): Promise<NoteEvidenceCitation[] | undefined> {
+  ): Promise<NoteEvidenceCandidate[] | undefined> {
     const store: relationalStore.RdbStore | null = DatabaseHelper.getStore();
     if (store === null) {
       return undefined;
@@ -106,7 +109,7 @@ export class RagNoteEvidenceSearch implements NoteEvidenceSearchPort {
     }
     const subjectFilter: string = options !== undefined && options.subject !== undefined ? options.subject.trim() : '';
     const chapterFilter: string = options !== undefined && options.chapter !== undefined ? options.chapter.trim() : '';
-    const citations: NoteEvidenceCitation[] = [];
+    const citations: NoteEvidenceCandidate[] = [];
     for (const hit of hits) {
       let row: NoteEvidenceRow | undefined = undefined;
       for (const candidate of rows) {
@@ -124,20 +127,45 @@ export class RagNoteEvidenceSearch implements NoteEvidenceSearchPort {
       if (chapterFilter.length > 0 && row.chapter !== chapterFilter) {
         continue;
       }
+      // 位置 ID 会在编辑后复用；只接受同版本回取正文中的原文。
+      const match: VectorHit | undefined = hit.vectorMatch;
+      const located: boolean = match !== undefined && RagNoteEvidenceSearch.matchesVersion(match, row);
+      const passage = located ? undefined : locateRagPassage(row.content, hit.lexicalTerms, hit.mathSignature);
+      const fallback: string = !located && passage === undefined ? RagNoteEvidenceSearch.buildExcerpt(row.content, row.summary) : '';
+      const excerpt: string = located && match !== undefined ? match.chunkText
+        : (passage !== undefined ? passage.text : (fallback.length > 0 ? UNLOCATED_EXCERPT_LABEL + fallback : ''));
+      if (excerpt.length === 0) {
+        continue;
+      }
+      const extras: string[] = [];
+      if (located && match !== undefined && match.additionalChunks !== undefined) {
+        const seen: Set<string> = new Set<string>([excerpt]);
+        for (const part of match.additionalChunks) {
+          if (!seen.has(part.chunkText) && RagNoteEvidenceSearch.matchesVersion(part, row)) {
+            extras.push(part.chunkText);
+            seen.add(part.chunkText);
+          }
+        }
+      }
       citations.push({
+        additionalExcerpts: extras,
         noteId: row.noteId,
         version: row.version,
         title: row.title,
-        excerpt: RagNoteEvidenceSearch.buildExcerpt(row.content, row.summary),
+        excerpt: excerpt,
         summary: row.summary,
         role: 'hit',
         score: hit.score === undefined ? 0 : hit.score,
-        matchedFields: ['content'],
+        matchedFields: located ? ['chunk'] : [passage !== undefined ? passage.field : 'content'],
         subject: row.subject,
         chapter: row.chapter,
       });
     }
     return citations;
+  }
+
+  private static matchesVersion(part: VectorChunkMatch, row: NoteEvidenceRow): boolean {
+    return part.noteVersion === row.version && part.chunkText.trim().length > 0 && row.content.includes(part.chunkText);
   }
 
   private async queryLiveRows(store: relationalStore.RdbStore, unitIds: string[]): Promise<NoteEvidenceRow[]> {
@@ -196,8 +224,37 @@ export class RagNoteEvidenceSearch implements NoteEvidenceSearchPort {
     });
   }
 
-  private static parseHits(content: string): NoteEvidenceCitation[] {
-    const citations: NoteEvidenceCitation[] = [];
+  /** 工具返回的是归一化摘录；有读端口时重新核对当前原文。无法读取则仅保留已标记的快照。 */
+  private async locateToolHits(query: string, hits: NoteEvidenceCandidate[]): Promise<NoteEvidenceCandidate[]> {
+    if (hits.length === 0 || this.readPort === undefined) {
+      return hits;
+    }
+    let rows: NoteDetail[] = [];
+    try {
+      rows = await this.readPort.listByIds(hits.map((hit: NoteEvidenceCandidate): string => hit.noteId));
+    } catch (error) {
+      return hits;
+    }
+    const verified: NoteEvidenceCandidate[] = [];
+    for (const hit of hits) {
+      const row = rows.find((detail: NoteDetail): boolean => detail.id === hit.noteId);
+      if (row === undefined) { continue; }
+      const passage = hit.matchedFields.includes('content') ? locateRagPassage(row.content, [query.trim()]) : undefined;
+      const fallback: string = passage === undefined ? RagNoteEvidenceSearch.buildExcerpt(row.content, row.summary) : '';
+      if (passage === undefined && fallback.length === 0) { continue; }
+      hit.version = row.version;
+      hit.title = row.title;
+      hit.subject = row.subject;
+      hit.chapter = row.chapter;
+      hit.excerpt = passage !== undefined ? passage.text : UNLOCATED_EXCERPT_LABEL + fallback;
+      if (passage !== undefined) { hit.matchedFields = [passage.field]; }
+      verified.push(hit);
+    }
+    return verified;
+  }
+
+  private static parseHits(content: string): NoteEvidenceCandidate[] {
+    const citations: NoteEvidenceCandidate[] = [];
     let parsed: Record<string, Object>;
     try {
       parsed = JSON.parse(content) as Record<string, Object>;
@@ -215,14 +272,15 @@ export class RagNoteEvidenceSearch implements NoteEvidenceSearchPort {
       }
       const record: Record<string, Object> = item as Record<string, Object>;
       const noteId: string = String(record['noteId'] ?? '');
-      if (noteId.length === 0) {
+      const excerpt: string = String(record['excerpt'] ?? '').trim();
+      if (noteId.length === 0 || excerpt.length === 0) {
         continue;
       }
       citations.push({
         noteId: noteId,
         version: Number(record['version'] ?? 0),
         title: String(record['title'] ?? ''),
-        excerpt: String(record['excerpt'] ?? ''),
+        excerpt: UNLOCATED_EXCERPT_LABEL + excerpt,
         role: 'hit',
         score: Number(record['score'] ?? 0),
         matchedFields: RagNoteEvidenceSearch.readStringArray(record['matchedFields']),

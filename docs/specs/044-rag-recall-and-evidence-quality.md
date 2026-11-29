@@ -179,3 +179,32 @@ _answer 里出现的 `[noteId=...]` 必须落在 citations 内_（现有 `saniti
 ## 10. Sequencing note
 
 本 spec 是 037 的「召回质量」补篇，不依赖向量通道；完成后 041 的工具循环也能复用同一套 query plan，避免对话前置检索与工具检索继续分叉。
+
+## 12. 后续切片：单个实际命中块（[#255](https://github.com/YunC-GCT/MindTrace/issues/255)）
+
+- **排序仍按笔记**：向量通道保留最高分块的 `chunkId`、同一读取快照的笔记版本和块原文，作为附带信息穿过融合。RRF 候选与权重、重排、分数和阈值不变；词法已命中同一笔记时也保留该附带信息。
+- **回取校验来源**：从现有读端口回取笔记；版本一致且正文包含索引命中的原文才能认作命中块。位置 ID 可随编辑复用，不足以验源。无法定位则取存活版本的正文开头并标为「降级摘录（未定位命中块）」，不混入旧块；无可用文本不造引用。向量异步生成后在写事务内重新核对源版本，旧任务不能覆写新版本的向量。
+- **先做一次直接证据预算，再判定**：按融合顺序在完整 prompt 的字符预算内保留直接候选；首条仍超预算才截其原文。判定器和生成器使用同一份已预算的摘录，不再在判定适配器里单独裁候选或裁正文。现有采用策略及判定规则不变；图谱仍由已采用的笔记扩展，仅占用剩余预算，不挤掉已判定的直接证据。
+- **可追溯**：用户仍使用同一 `noteId + version` 回看，块定位不进入公开引用格式。不改切块、 schema、外部服务或真实语料效果；多块与非向量定位分别由 #256、#257 处理。
+- **测试（TDD）**：SQLite 固定夹具经生产检索、判定和回复服务，捕获实际模型请求；覆盖唯一答案在第 3 块、预算导致的裁剪、回取与向量写入竞态、融合排名不变。交付验证另跑总 gate、App 冒烟及共用链路的真机 A2A 冒烟。
+
+### #255 本地验证记录（2026-11-29）
+
+- 主机：`node --test scripts/arkts-lint/tests/rag-single-chunk.test.mjs` 使用 SQLite 和固定模型回包，检查判定及流式回复的请求内容；包括工具兜底的降级标记与空白摘录过滤。不是模型质量评测。
+- 构建：`node scripts/build-hsp-hap.mjs` 完成 common / agents HSP、entry / cardservice HAP。仓库 `node scripts/agent-gate/index.mjs`：`RESULT: PASS`，单测 1371 通过、0 失败。
+- 模拟器：`RagSingleChunkDevice`（Pura 90，固定向量，不调用外部 LLM），`Tests run: 1, Failure: 0, Error: 0, Pass: 1`。使用真实 RDB、证据组合根和流式回复提示词构造器；写入 3 个块，断言注入第 3 块而非首块；再写 v2，按原引用读回 v1。验证的是端上服务路径，不是 UI 点击或真实生成质量。
+- 端测范围：全量 `entry@ohosTest assembleHap` 因既有旧测试引用已迁移的 `ConversationIdentity` / `ModelRouter` 等失败。本次在独立临时副本以仅导入本用例的 Hypium 入口构建测试包；未从仓库总入口移除任何用例。运行：`hdc shell aa test -b com.example.mindtrace -m entry_test -s unittest OpenHarmonyTestRunner -s class RagSingleChunkDevice -w 90`。
+- 真机小艺 A2A：未验收；无物理设备时 `a2a_smoke.py` 返回 `ok: false`，无 `reply_text`。模拟器结果不代替真机结果。
+
+## 13. 同篇多段与离线证据（#256、#257）
+
+- #256：一篇笔记仍以最佳块投一次向量票。附带同样达到原检索门槛的其他块，逐块复核版本与原文；先保障各笔记的主证据，再按笔记排名、块相关度稳定补入能完整容纳的附加段。判定和生成共享最终摘录，引用不拆分。
+- #257：在已召回笔记的当前正文上，用实际词面通道的查询词或实际命中的数学签名核对原文位置；无可靠位置仍显式降级，空证据不引用。不改变召回权重、切块或补建入口，不以小艺或真实模型效果作为本期验收。
+
+**实现与验证经验（2026-11-29）**：同篇多块对 RRF 仍只投一票；在夹具中增减同篇命中块，直接对比另一篇的分数、顺序与有限预算内保留的主证据，而不仅仅比较引用条数。离线用例让已配置的向量请求实际失败，不以关闭开关代替断网；验证词面、等价算式、仅元数据命中、空集，以及经 `backfillMissing` 恢复后的再检索。工具已格式化的摘录不冒充原文，有读端口则从当前版本重新定位。已执行检索但无证据时，流式/最终答案均不放行伪造的笔记版本标记；未启动检索仍透传。
+
+**复跑**：`node --test scripts/arkts-lint/tests/rag-single-chunk.test.mjs`（SQLite、确定性模型传输），`node scripts/agent-gate/index.mjs`，`node scripts/build-hsp-hap.mjs`。Pura 90 的独立 Hypium 单项沿用 §12 方法，新增多段及向量断开时词面命中断言，保留编辑后回看 v1；不等于全量端测、真实 BGE 质量或小艺 A2A 验收。
+
+### 合并状态（2026-11-29）
+
+#255 / #256 / #257 已合入本地 `develop` `2d94b9e0`（对应提交 `911fc145` / `c0768863` / `2abd5662`）；`origin/develop` 仍为 `b9781286`，未推送、未开 PR。2026-11-29 复跑 `agent-gate --all` 为 `PASS`（1395 通过、0 失败），`build-hsp-hap` 完成 common / agents HSP 与 entry / cardservice HAP。真机小艺 A2A 仍未验收；模拟器/端测结果不能替代真机。

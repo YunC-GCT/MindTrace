@@ -29,18 +29,18 @@ function steps(state) {
 
 // ── A. 图装配 ─────────────────────────────────────────────
 
-test('图装配：默认关闭工具回复，不含 tool_reply 节点', () => {
+test('图装配：关闭工具回复时不含 tool_reply 节点', () => {
   const { graph } = createWorkflow();
   assert.ok(graph.nodes.classify_intent, '缺少 classify_intent');
   assert.ok(graph.nodes.complete_reply, '缺少 complete_reply');
   assert.ok(graph.nodes.stream_reply, '缺少 stream_reply');
-  assert.equal(graph.nodes.tool_reply, undefined, '工具回复默认应关闭');
+  assert.equal(graph.nodes.tool_reply, undefined, '关闭时不应装配工具节点');
 });
 
 test('图装配：开启工具回复后加入 tool_reply 并接到 END', () => {
   const { graph } = createWorkflow({
     toolReplyEnabled: true,
-    ports: { toolReply: { isEnabled: () => true, complete: async () => '工具回答' } },
+    ports: { toolReply: { isEnabled: () => true, stream: async () => ({ content: '工具回答', interrupted: false, usedFallback: false }) } },
   });
   assert.ok(graph.nodes.tool_reply, '开启后应有 tool_reply 节点');
   assert.equal(graph.edges.tool_reply, 'END');
@@ -55,10 +55,6 @@ test('工具意图闸门：笔记检索走 tool_reply，普通问答保持流式
     ports: {
       toolReply: {
         isEnabled: () => true,
-        complete: async () => {
-          toolCalls += 1;
-          return '工具回答';
-        },
         stream: async (_ctx, sink) => {
           toolCalls += 1;
           sink({ type: 'text', delta: '工具回答' });
@@ -298,4 +294,60 @@ test('契约：工作流不直接构造 entry 服务，也不依赖平台 Kit', 
   assert.doesNotMatch(source, /new AiService|new AgentMemoryService|new NoteEvidenceService|new NoteReviewService/);
   assert.doesNotMatch(source, /from '@kit\.|from '@ohos\./);
   assert.doesNotMatch(source, /UIAbilityContext/);
+});
+
+for (const mode of ['error', 'empty', 'fallback', 'success']) {
+  test(`断流重取 ${mode}：同一消息与唯一运行终态`, async () => {
+    const recorder = recordingSink();
+    const { workflow, state } = createWorkflow({ ports: { runEvents: recorder.sink, reply: {
+      stream: async (_context, sink) => { sink({ type: 'text', delta: '部分正文' }); throw Error('stream broke'); },
+      complete: async () => { if (mode === 'error') throw Error('connection timed out');
+        return mode === 'empty' ? ' ' : mode === 'fallback' ? '我是 MindTrace AI 数学助手' : '可用答案'; },
+    } } });
+    const pending = workflow.run(TEXT_STREAM, createRunRef());
+    if (mode === 'success') await pending; else await assert.rejects(pending);
+    const ids = state.events.filter(e => e.type === 'add-empty').map(e => e.id);
+    assert.equal(ids.length, 1);
+    const finished = state.events.filter(e => e.type === 'finish-msg');
+    assert.deepEqual(finished.map(e => e.id), ids);
+    const terminal = recorder.events.filter(e => e.kind === 'conversation.terminal');
+    assert.deepEqual(terminal.map(e => JSON.parse(e.payload).outcome), [finished[0].outcome]);
+    assert.equal(finished[0].outcome === 'completed', mode === 'success');
+    const last = state.events.filter(e => e.type === 'update' && e.event.kind === 'replace-content').at(-1);
+    assert.equal(last.id, ids[0]);
+    assert.match(last.event.content, mode === 'success' ? /可用答案.*已重连/s : /部分正文/);
+  });
+}
+
+for (const [reason, expected] of [['DEADLINE_EXCEEDED', 'failed'], ['CANCELLED', 'cancelled'], ['TOOL_LOOP_MAX_CALLS', 'failed']]) {
+  test(`tool_reply: ${reason} does not retry or save an assistant answer`, async () => {
+    let retries = 0; const saved = []; const recorder = recordingSink();
+    const error = Object.assign(new Error(reason === 'CANCELLED' ? 'CONVERSATION_CANCELLED' : reason), {
+      name: reason === 'CANCELLED' ? 'CancellationError' : reason === 'DEADLINE_EXCEEDED' ? 'DeadlineExceededError' : 'LlmError', code: reason, kind: reason,
+    });
+    const { workflow, state } = createWorkflow({ toolReplyEnabled: true, ports: { runEvents: recorder.sink,
+      toolReply: { isEnabled: () => true, stream: async () => { throw error; } },
+      reply: { complete: async () => { retries++; return '不应出现'; } },
+      memoryService: { saveMessage: async (...args) => saved.push(args) },
+    } });
+    await assert.rejects(workflow.run(TEXT_STREAM, createRunRef()));
+    assert.equal(retries, 0); assert.deepEqual(state.terminalOutcomes, [expected]);
+    assert.deepEqual(recorder.events.filter(e => e.kind === 'conversation.terminal').map(e => JSON.parse(e.payload).outcome), [expected]);
+    assert.ok(!saved.some(([message]) => message.role === 'assistant'));
+  });
+}
+
+// App 工具端口只走流式；普通传输异常仍能经普通非流式回复重取一次。
+test('工具流传输失败：只重取一次，成功后仍在原消息收尾', async () => {
+  const calls = [];
+  const { workflow, state } = createWorkflow({ toolReplyEnabled: true, ports: {
+    toolReply: { isEnabled: () => true, stream: async () => { calls.push('tool.stream'); throw Error('connection reset'); } },
+    reply: { complete: async () => { calls.push('reply.complete'); return '恢复的答案'; } },
+  } });
+  await workflow.run(TEXT_COMPLETE, createRunRef());
+  assert.deepEqual(calls, ['tool.stream', 'reply.complete']);
+  const ids = state.events.filter(e => e.type === 'add-empty').map(e => e.id);
+  assert.equal(ids.length, 1);
+  assert.deepEqual(state.events.filter(e => e.type === 'finish-msg').map(e => [e.id, e.outcome]), [[ids[0], 'completed']]);
+  assert.ok(state.events.some(e => e.id === ids[0] && e.event?.content?.includes('恢复的答案') && e.event.content.includes('已重连')));
 });

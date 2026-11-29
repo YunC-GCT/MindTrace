@@ -23,7 +23,7 @@ import {
 } from './ConversationRunCoordinator';
 import { buildProductionConversationPorts } from './ConversationPortsProduction';
 import { ConversationWorkflowAdapter } from './ConversationWorkflowAdapter';
-import { ConversationRequest, ImageConversationRequest, TextConversationRequest, ConversationWorkflow, ConversationWorkflowPorts, IConversationNoteRoutePort } from 'agents/src/main/ets/conversation/Index';
+import { SettledReplyError, ConversationRequest, ImageConversationRequest, TextConversationRequest, ConversationWorkflow, ConversationWorkflowPorts, IConversationNoteRoutePort } from 'agents/src/main/ets/conversation/Index';
 
 type ConversationRunLifecycleOwner = 'runtime' | 'workflow';
 type ConversationRunOperation<T> = (ref: ConversationRunRef) => Promise<T>;
@@ -219,8 +219,11 @@ export class ConversationRuntime {
         this.finishOperation(ref, 'completed', lifecycleOwner);
         return result;
       } catch (error) {
-        this.callbacks.terminateAiRun(ref, 'failed');
-        this.finishOperation(ref, 'failed', lifecycleOwner);
+        const terminal: ConversationRunTerminal = error instanceof SettledReplyError ? error.outcome : 'failed';
+        if (!(error instanceof SettledReplyError) && this.coordinator.isCurrent(ref)) {
+          this.callbacks.terminateAiRun(ref, terminal);
+        }
+        this.finishOperation(ref, terminal, lifecycleOwner);
         throw new Error(ConversationRuntime.normalizeError(error).message);
       }
     })();

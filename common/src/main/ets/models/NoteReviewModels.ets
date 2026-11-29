@@ -72,6 +72,7 @@ export function copyNoteEvidenceCitation(citation: NoteEvidenceCitation): NoteEv
     version: citation.version,
     title: citation.title,
     excerpt: citation.excerpt,
+    summary: citation.summary,
     role: citation.role,
     score: citation.score,
     matchedFields: citation.matchedFields.slice(0),

@@ -24,7 +24,7 @@
  *   clearImagePreview() : 清除待发图片
  *   setBusy(v)          : 由 service.setBusy 回调驱动
  *   send()              : 推送 user msg + 调 service captureReply/realReplyStream
- *   stop()              : 停止当前响应 (TODO: 接 service.cancelReply)
+ *   stop()              : 通过 service.cancelSessionRun 停止当前会话的响应
  *
  * 依赖注入:
  *   bind(service, resolveActiveSessionId, ensureActiveSession): 延迟绑定 (loadHistory 阶段调用)
@@ -254,10 +254,12 @@ export class AgentInputViewModel {
     this.imagePreview = '';
     this.saveProjectedState();
     const evidenceMode: EvidenceMode = LlmConfig.getInstance().getEvidenceMode();
+    // Workflow 已把错误投影到原消息；UI 发送是 fire-and-forget，不再生成第二条回复。
+    const reportRejection = (): void => { console.warn('[ConversationRun] input operation rejected'); };
     if (uri.length > 0) {
-      this.service.captureReply(sessionId, uri, msg, evidenceMode);
+      this.service.captureReply(sessionId, uri, msg, evidenceMode).catch(reportRejection);
     } else {
-      this.service.realReplyStream(sessionId, msg, evidenceMode);
+      this.service.realReplyStream(sessionId, msg, evidenceMode).catch(reportRejection);
     }
   }
 

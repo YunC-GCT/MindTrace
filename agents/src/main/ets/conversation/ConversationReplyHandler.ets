@@ -14,6 +14,10 @@ import {
   ConversationRunRef,
   LlmError,
   LlmErrorBodyFormatter,
+  CancellationError,
+  DeadlineExceededError,
+  isCancellationError,
+  isDeadlineExceededError,
   NoteEvidenceContext,
   NoteEvidenceStreamFilterPort,
   NoteReviewPlan,
@@ -30,8 +34,8 @@ import type { CancellationToken } from 'common';
 import type { ReplyContext } from '../chat/IntentClassifier';
 import type { StreamReplyResult } from '../chat/ReplyService';
 import type { IConversationNodeHost } from './ConversationNodeHost';
-import type { IConversationToolPort } from './ConversationWorkflowPorts';
 import type { ConversationMessageEvent } from './ConversationTypes';
+import { SettledReplyError } from './ConversationState';
 import type { ChatMessageOrigin, ChatMessageOutcome } from './ConversationState';
 import { applyEvidenceToAnswer, evidenceFooter, matchesFallbackShape } from './ConversationFormatting';
 
@@ -45,6 +49,15 @@ type StreamRecoveryReason = 'empty' | 'interrupted' | 'throw';
 type StreamTimingPath = 'text' | 'ocr';
 type StreamTimingFallback = 'true' | 'false' | 'unknown';
 type StreamTimingOutcome = 'ok' | 'error';
+
+function checkRetryAllowed(error: Object): void {
+  if (isCancellationError(error)) { throw new CancellationError('CONVERSATION_CANCELLED'); }
+  if (isDeadlineExceededError(error)) { throw new DeadlineExceededError(); }
+  const llmError: LlmError = error as LlmError;
+  if (llmError.kind === 'TOOL_LOOP_MAX_STEPS' || llmError.kind === 'TOOL_LOOP_MAX_CALLS') {
+    throw new LlmError(llmError.message, llmError.kind);
+  }
+}
 
 export interface ImageNoteReplyResult {
   event?: NoteDraftReadyEvent;
@@ -68,7 +81,6 @@ export class ConversationReplyHandler {
     userContent: string,
     evidence: NoteEvidenceContext | undefined,
     reviewPlan: NoteReviewPlan | undefined,
-    useTools: boolean = false,
   ): Promise<void> {
     if (reviewPlan !== undefined && reviewPlan.kind !== 'none') {
       await this.host.reviewHandler().handleComplete(ref, memoryContext, learnerProfileContext, reviewPlan);
@@ -81,26 +93,16 @@ export class ConversationReplyHandler {
       }
       this.host.setStep(ref, 'reply_model_call');
       const replyContext: ReplyContext = this.host.createReplyContext(memoryContext, learnerProfileContext, userContent, evidence);
-      const toolReply: IConversationToolPort | undefined = this.host.toolReplyPort();
-      let reply: string = '';
-      if (useTools && toolReply !== undefined) {
-        try {
-          reply = await toolReply.complete(replyContext, this.host.cancellationToken(ref));
-        } catch (toolError) {
-          // 工具循环失败不阻断回答：退回普通回复，行为与未开启工具时一致。
-          replyLog.warn('[ToolReply] fallback to plain reply: ' + this.host.errorMessage(toolError));
-          reply = await this.host.replyPort().complete(replyContext, this.host.cancellationToken(ref));
-        }
-      } else {
-        reply = await this.host.replyPort().complete(replyContext, this.host.cancellationToken(ref));
-      }
+      const reply: string = await this.host.replyPort().complete(replyContext, this.host.cancellationToken(ref));
+      this.host.ensureNotCancelled(ref);
       await this.host.addAiMessage(ref, applyEvidenceToAnswer(this.host.evidencePort(), evidence, reply));
       await this.host.safeUpdateLearnerProfileIfNeeded(ref);
       await this.host.safeSummarizeIfNeeded(ref);
     } catch (e) {
       const errMsg: string = this.host.errorMessage(e);
-      this.host.finishRunFailure(ref, e);
-      throw new Error(errMsg);
+      const outcome: ChatMessageOutcome = this.host.failureOutcome(e);
+      this.host.finishRunFailure(ref, e, outcome);
+      throw new SettledReplyError(errMsg, outcome);
     }
   }
 
@@ -122,6 +124,7 @@ export class ConversationReplyHandler {
       await this.host.reviewHandler().handleStream(ref, memoryContext, learnerProfileContext, reviewPlan);
       return;
     }
+    let replyId: number | undefined = undefined;
     try {
       const configured: boolean = await this.host.replyPort().isConfigured();
       if (!configured) {
@@ -130,6 +133,7 @@ export class ConversationReplyHandler {
 
       // 创建空消息占位,拿到 msgId
       const msgId: number = this.host.nodeCallbacks().addAiMsgEmpty(ref, this.host.originFor(ref));
+      replyId = msgId;
       this.host.setStep(ref, 'reply_model_call');
       const replyContext: ReplyContext = this.host.createReplyContext(memoryContext, learnerProfileContext, userContent, evidence);
       const citationFilter: NoteEvidenceStreamFilterPort = this.host.evidencePort().createStreamFilter(evidence);
@@ -165,6 +169,8 @@ export class ConversationReplyHandler {
         }
       } catch (e) {
         const streamTotalMs: number = Date.now() - streamStartedAt;
+        checkRetryAllowed(e);
+        this.host.ensureNotCancelled(ref);
         const interruptedTail: string = citationFilter.flush();
         if (interruptedTail.length > 0) {
           displayedText += interruptedTail;
@@ -174,18 +180,18 @@ export class ConversationReplyHandler {
         }
         // 异常分支拿不到 streamResult -> 降级状态不可知, 记 unknown 而不是 false
         this.logStreamTiming('text', ref, firstChunkMs, streamTotalMs, streamedChars, 'unknown', 'error', true);
-        const recovered: boolean = await this.recoverStreamReply(ref, msgId, replyContext, displayedText, evidence, 'throw');
-        if (recovered) {
-          await this.host.safeUpdateLearnerProfileIfNeeded(ref);
-          await this.host.safeSummarizeIfNeeded(ref);
-        }
+        await this.recoverStreamReply(ref, msgId, replyContext, displayedText, evidence, 'throw');
+        await this.host.safeUpdateLearnerProfileIfNeeded(ref);
+        await this.host.safeSummarizeIfNeeded(ref);
         return;
       }
       if (streamResult === undefined) {
         throw new Error('STREAM_RESULT_MISSING');
       }
+      this.host.ensureNotCancelled(ref);
       const citationTail: string = citationFilter.flush();
       if (citationTail.length > 0) {
+        displayedText += citationTail;
         const tailEvent: StreamEvent = { type: 'text', delta: citationTail };
         const messageEvent: ConversationMessageEvent = { kind: 'stream', event: tailEvent };
         this.host.nodeCallbacks().updateAiMsg(ref, msgId, messageEvent);
@@ -202,7 +208,7 @@ export class ConversationReplyHandler {
       this.logStreamTiming('text', ref, firstChunkMs, streamTotalMs, streamResult.content.length,
         streamResult.usedFallback ? 'true' : 'false',
         errorMarked ? 'error' : 'ok', errorMarked);
-      if (streamResult.usedFallback && !emptyAnswer) {
+      if (streamResult.usedFallback && !errorMarked) {
         await this.appendAssistantReply(ref, applyEvidenceToAnswer(this.host.evidencePort(), evidence, streamResult.content), msgId);
         if (evidence !== undefined && evidence.citations.length > 0) {
           const fallbackSources: ConversationMessageEvent = { kind: 'sources', citations: evidence.citations };
@@ -210,18 +216,16 @@ export class ConversationReplyHandler {
         }
         return;
       }
-      const normalizedEvent: ConversationMessageEvent = { kind: 'replace-content', content: displayAnswer };
-      this.host.nodeCallbacks().updateAiMsg(ref, msgId, normalizedEvent);
       if (errorMarked) {
         // reason: empty=流正常返回但内容为空; interrupted=有部分内容后断流; throw=stream 抛异常
         const reason: StreamRecoveryReason = emptyAnswer ? 'empty' : 'interrupted';
-        const recovered: boolean = await this.recoverStreamReply(ref, msgId, replyContext, displayAnswer, evidence, reason);
-        if (recovered) {
-          await this.host.safeUpdateLearnerProfileIfNeeded(ref);
-          await this.host.safeSummarizeIfNeeded(ref);
-        }
+        await this.recoverStreamReply(ref, msgId, replyContext, emptyAnswer ? displayedText : displayAnswer, evidence, reason);
+        await this.host.safeUpdateLearnerProfileIfNeeded(ref);
+        await this.host.safeSummarizeIfNeeded(ref);
         return;
       }
+      const normalizedEvent: ConversationMessageEvent = { kind: 'replace-content', content: displayAnswer };
+      this.host.nodeCallbacks().updateAiMsg(ref, msgId, normalizedEvent);
       this.host.setStep(ref, 'completed');
       if (evidence !== undefined && evidence.citations.length > 0) {
         // 命中来源交给界面渲染成卡片，不再拼进回答正文。
@@ -255,8 +259,8 @@ export class ConversationReplyHandler {
       const outcome: ChatMessageOutcome = errMsg === 'STREAM_INTERRUPTED'
         ? 'interrupted'
         : this.host.failureOutcome(e);
-      this.host.finishRunFailure(ref, e, outcome);
-      throw new Error(errMsg);
+      this.host.finishRunFailure(ref, e, outcome, replyId);
+      throw new SettledReplyError(errMsg, outcome);
     }
   }
 
@@ -267,7 +271,7 @@ export class ConversationReplyHandler {
     partialContent: string,
     evidence: NoteEvidenceContext | undefined,
     reason: StreamRecoveryReason,
-  ): Promise<boolean> {
+  ): Promise<void> {
     this.host.ensureNotCancelled(ref);
     const token: CancellationToken | undefined = this.host.cancellationToken(ref);
     const recoverUserContentLen: number = replyContext.userContent.length;
@@ -286,10 +290,15 @@ export class ConversationReplyHandler {
     let recoverMs: number = -1;
     try {
       reconnected = await this.host.replyPort().complete(replyContext, token);
+      token?.throwIfCancelled();
+      this.host.ensureNotCancelled(ref);
       recoverMs = Date.now() - recoverStartedAt;
       this.logStreamRecoverTiming(ref, recoverMs, reconnected.length, 'ok');
     } catch (e) {
       recoverMs = Date.now() - recoverStartedAt;
+      checkRetryAllowed(e);
+      token?.throwIfCancelled();
+      this.host.ensureNotCancelled(ref);
       const rawMessage: string = LlmErrorBodyFormatter.redactSensitiveText(
         this.host.rawErrorMessage(e),
       );
@@ -300,11 +309,9 @@ export class ConversationReplyHandler {
         + errorText + '\n\n（连接中断，可重试）';
       const failureEvent: ConversationMessageEvent = { kind: 'replace-content', content: failureContent };
       this.host.nodeCallbacks().updateAiMsg(ref, msgId, failureEvent);
-      const outcome: ChatMessageOutcome = this.host.failureOutcome(e);
       replyLog.warn('[StreamRecovery] reconnect_failed reason=' + reason + ' error=' + errorText);
       this.logStreamRecoverTiming(ref, recoverMs, 0, 'error');
-      this.host.finishRunFailure(ref, e, outcome);
-      return false;
+      return Promise.reject(e);
     }
     const reconnectedNormalized: string = this.host.replyPort().normalize(reconnected);
     if (matchesFallbackShape(reconnectedNormalized)) {
@@ -314,13 +321,11 @@ export class ConversationReplyHandler {
         + reconnectedNormalized + '\n\n（模型未返回内容，可重试）';
       const fallbackEvent: ConversationMessageEvent = { kind: 'replace-content', content: displayContent };
       this.host.nodeCallbacks().updateAiMsg(ref, msgId, fallbackEvent);
-      this.host.nodeCallbacks().finishAiMsg(ref, msgId, 'interrupted');
       replyLog.warn('[StreamRecovery] reconnect_fallback_not_answer reason=' + reason
         + ' chars=' + reconnectedNormalized.length.toString());
-      return false;
+      throw new Error('STREAM_INTERRUPTED');
     }
-    const recovered: string = this.host.replyPort().normalize(applyEvidenceToAnswer(this.host.evidencePort(), evidence, reconnected));
-    if (recovered.trim().length === 0) {
+    if (reconnectedNormalized.trim().length === 0) {
       // 重连请求本身成功但正文仍为空: 按失败处理, 不能让用户看到空回复 + （已重连）
       const emptyText: string = '模型未返回内容，请重试';
       const normalizedPartial: string = this.host.replyPort().normalize(partialContent);
@@ -328,10 +333,10 @@ export class ConversationReplyHandler {
         + emptyText + '\n\n（连接中断，可重试）';
       const emptyEvent: ConversationMessageEvent = { kind: 'replace-content', content: failureContent };
       this.host.nodeCallbacks().updateAiMsg(ref, msgId, emptyEvent);
-      this.host.nodeCallbacks().finishAiMsg(ref, msgId, 'interrupted');
       replyLog.warn('[StreamRecovery] reconnect_failed reason=' + reason + ' error=' + emptyText);
-      return false;
+      throw new Error('STREAM_INTERRUPTED');
     }
+    const recovered: string = this.host.replyPort().normalize(applyEvidenceToAnswer(this.host.evidencePort(), evidence, reconnected));
     const displayContent: string = recovered + '\n\n（已重连）';
     this.host.setStep(ref, 'completed');
     const recoveredEvent: ConversationMessageEvent = { kind: 'replace-content', content: displayContent };
@@ -340,7 +345,6 @@ export class ConversationReplyHandler {
     await this.host.safeSaveAssistantMessage(ref, displayContent, msgId);
     replyLog.info('[StreamRecovery] reconnect_ok reason=' + reason + ' chars=' + displayContent.length.toString()
       + ' recoverMs=' + recoverMs.toString());
-    return true;
   }
 
   async appendAssistantReply(
@@ -430,6 +434,7 @@ export class ConversationReplyHandler {
 
   async handleImage(ref: ConversationRunRef, imageUri: string, userText: string): Promise<void> {
     this.host.setStep(ref, 'image_message_save');
+    let replyId: number | undefined = undefined;
     try {
       await this.host.safeSaveUserMessage(ref, userText.trim().length > 0 ? userText : '[图片]');
       this.host.setStep(ref, 'image_recognize');
@@ -455,6 +460,7 @@ export class ConversationReplyHandler {
         throw new Error('NO_API_KEY');
       }
       const msgId: number = this.host.nodeCallbacks().addAiMsgEmpty(ref, this.host.originFor(ref));
+      replyId = msgId;
       this.host.setStep(ref, 'reply_model_call');
       const replyContext: ReplyContext = this.createImageRecognitionReplyContext(result, userText);
       const streamStartedAt: number = Date.now();
@@ -513,8 +519,9 @@ export class ConversationReplyHandler {
       this.host.setStep(ref, 'completed');
     } catch (e) {
       const errorMessage: string = this.host.errorMessage(e);
-      this.host.finishRunFailure(ref, e);
-      throw new Error(errorMessage);
+      const outcome: ChatMessageOutcome = errorMessage === 'STREAM_INTERRUPTED' ? 'interrupted' : this.host.failureOutcome(e);
+      this.host.finishRunFailure(ref, e, outcome, replyId);
+      throw new SettledReplyError(errorMessage, outcome);
     }
   }
 

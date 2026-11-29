@@ -5,6 +5,7 @@
 //
 // ArkTS 1.1 严格语法: 显式类型 / 无 spread / 无 untyped 对象字面量
 
+import { CancellationToken } from '../llm/CancellationToken';
 import { LlmFunctionDefinition, LlmToolDefinition, LlmError } from '../llm/LlmTypes';
 
 // 工具执行结果: content 以字符串回喂 LLM (ReAct 惯例), 失败时放错误说明而非抛异常
@@ -18,7 +19,7 @@ export interface AgentTool {
   name: string;
   description: string;
   parameters: Record<string, Object>;
-  execute(args: Record<string, Object>): Promise<ToolResult>;
+  execute(args: Record<string, Object>, token?: CancellationToken): Promise<ToolResult>;
 }
 
 // 命名规则刻意严于 OpenAI wire 规则 ^[a-zA-Z0-9_-]{1,64}$ — 安全子集, 注册时拦截而非发送后被端点拒绝
@@ -54,7 +55,7 @@ export class ToolRegistry {
   }
 
   // 容错执行: 未知工具 / 非法 JSON 参数都返回 ok:false (LLM 可能幻觉工具名), 不抛异常
-  async execute(name: string, argsJson: string): Promise<ToolResult> {
+  async execute(name: string, argsJson: string, token?: CancellationToken): Promise<ToolResult> {
     const tool: AgentTool | undefined = this.toolMap.get(name);
     if (tool === undefined) {
       const missing: ToolResult = { ok: false, content: 'unknown tool: ' + name };
@@ -72,6 +73,7 @@ export class ToolRegistry {
       const bad: ToolResult = { ok: false, content: 'invalid tool arguments for ' + name + ': ' + ((e as Error).message ?? String(e)) };
       return bad;
     }
-    return await tool.execute(args);
+    token?.throwIfCancelled();
+    return await tool.execute(args, token);
   }
 }

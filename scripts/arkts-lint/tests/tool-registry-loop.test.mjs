@@ -17,7 +17,6 @@ const callModelNode = read('common/src/main/ets/workflow/tool-calling/nodes/Call
 const executeToolsNode = read('common/src/main/ets/workflow/tool-calling/nodes/ExecuteToolsNode.ets');
 const executionGuard = read('common/src/main/ets/workflow/tool-calling/ToolExecutionGuard.ets');
 const resultBudget = read('common/src/main/ets/workflow/tool-calling/ToolResultBudget.ets');
-const replyHandler = read('agents/src/main/ets/conversation/ConversationReplyHandler.ets');
 
 // spec 014 §2: ToolRegistry — AgentTool/ToolResult/注册校验/容错执行。
 test('ToolRegistry declares AgentTool + ToolResult + registry API', () => {
@@ -25,12 +24,12 @@ test('ToolRegistry declares AgentTool + ToolResult + registry API', () => {
   assert.match(registry, /ok: boolean;/);
   assert.match(registry, /content: string;/);
   assert.match(registry, /export interface AgentTool/);
-  assert.match(registry, /execute\(args: Record<string, Object>\): Promise<ToolResult>;/);
+  assert.match(registry, /execute\(args: Record<string, Object>, token\?: CancellationToken\): Promise<ToolResult>;/);
   assert.match(registry, /export class ToolRegistry/);
   assert.match(registry, /register\(tool: AgentTool\): void/);
   assert.match(registry, /has\(name: string\): boolean/);
   assert.match(registry, /listDefinitions\(\): LlmToolDefinition\[\]/);
-  assert.match(registry, /async execute\(name: string, argsJson: string\): Promise<ToolResult>/);
+  assert.match(registry, /async execute\(name: string, argsJson: string, token\?: CancellationToken\): Promise<ToolResult>/);
 });
 
 test('ToolRegistry: duplicate/invalid name rejected via TOOL_REGISTRY_ERROR; unknown tool + bad JSON -> ok:false (no throw)', () => {
@@ -82,11 +81,6 @@ test('tool execution is guarded: per-tool timeout, error isolation, result trunc
   assert.match(executeToolsNode, /ToolExecutionGuard\.execute/);
   assert.match(executeToolsNode, /fitToolResult/);
   assert.match(executeToolsNode, /tool name='/);
-});
-
-test('tool loop failure falls back to the plain reply path', () => {
-  assert.match(replyHandler, /fallback to plain reply/);
-  assert.match(replyHandler, /this\.host\.replyPort\(\)\.complete\(replyContext/);
 });
 
 test('common Index exports the tool surface and wire types', () => {

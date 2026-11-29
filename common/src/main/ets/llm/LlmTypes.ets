@@ -91,6 +91,7 @@ export type LlmErrorKind =
   | 'PERSIST_ERROR'     // preferences 读写失败
   | 'NORMALIZE_KEYWORD_REJECTED' // LlmConfig 拒绝保留关键词
   | 'MODEL_SPEC_INCOMPLETE'     // ModelSpec 必填字段无合法值, 拒绝静默猜默认
+  | 'TOOL_LOOP_MAX_CALLS'
   | 'TOOL_LOOP_MAX_STEPS'       // ToolLoop 超过 maxSteps (spec 014)
   | 'TOOL_REGISTRY_ERROR';      // ToolRegistry 重名/命名非法注册 (spec 014)
 

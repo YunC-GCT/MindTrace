@@ -30,8 +30,8 @@ test('AgentInputViewModel keeps input and image when the session is busy', () =>
   const vm = new AgentInputViewModel();
   const serviceCalls = [];
   const service = {
-    realReplyStream(...args) { serviceCalls.push(['text', ...args]); },
-    captureReply(...args) { serviceCalls.push(['image', ...args]); },
+    async realReplyStream(...args) { serviceCalls.push(['text', ...args]); },
+    async captureReply(...args) { serviceCalls.push(['image', ...args]); },
   };
   // 现在没有 addUserMessage 回调：能否发送由 canSend()（busy + 内容）决定
   vm.bind(service, () => 'session-1');
@@ -51,8 +51,8 @@ test('AgentInputViewModel clears accepted text sends and forwards session id', (
   const vm = new AgentInputViewModel();
   const serviceCalls = [];
   const service = {
-    realReplyStream(...args) { serviceCalls.push(['text', ...args]); },
-    captureReply(...args) { serviceCalls.push(['image', ...args]); },
+    async realReplyStream(...args) { serviceCalls.push(['text', ...args]); },
+    async captureReply(...args) { serviceCalls.push(['image', ...args]); },
   };
   vm.bind(service, () => 'session-1');
   vm.updateText('  解释极限  ');
@@ -69,8 +69,8 @@ test('AgentInputViewModel clears accepted image sends and forwards session id, u
   const vm = new AgentInputViewModel();
   const serviceCalls = [];
   const service = {
-    realReplyStream(...args) { serviceCalls.push(['text', ...args]); },
-    captureReply(...args) { serviceCalls.push(['image', ...args]); },
+    async realReplyStream(...args) { serviceCalls.push(['text', ...args]); },
+    async captureReply(...args) { serviceCalls.push(['image', ...args]); },
   };
   vm.bind(service, () => 'session-1');
   vm.updateText('  图片里的极限题  ');

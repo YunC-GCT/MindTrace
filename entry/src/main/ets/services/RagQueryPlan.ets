@@ -17,6 +17,7 @@ export interface RagTermQueryPlan {
   sql: string;
   /** 依次绑定到 SQL 占位符；最后一个固定是 topK。 */
   bindValues: Array<string | number>;
+  terms: string[];
 }
 
 const FTS_SQL: string =
@@ -68,6 +69,7 @@ export function planTermQuery(terms: string[], topK: number): RagTermQueryPlan |
       mode: 'fts',
       sql: FTS_TERM_SQL,
       bindValues: [expressions.join(' OR '), topK],
+      terms: matchTerms,
     };
     return plan;
   }
@@ -103,6 +105,7 @@ export function planShortTermQuery(terms: string[], topK: number): RagTermQueryP
     sql: 'SELECT unit_id, title, content, subject, chapter FROM note_fts '
       + 'WHERE ' + clauses.join(' OR ') + ' LIMIT ?',
     bindValues: binds,
+    terms: unique,
   };
   return plan;
 }

@@ -62,7 +62,6 @@ export interface IConversationReplyPort {
 /** Chat 工具回复端口（spec 041）：只读工具循环；支持流式最终回答。 */
 export interface IConversationToolPort {
   isEnabled(): boolean;
-  complete(context: ReplyContext, token?: CancellationToken): Promise<string>;
   stream(context: ReplyContext, sink: ReplyEventSink, token?: CancellationToken): Promise<StreamReplyResult>;
 }
 
@@ -233,17 +232,6 @@ class ConversationToolAdapter implements IConversationToolPort {
   constructor(classifier: IntentClassifier) { this.classifier = classifier; }
 
   isEnabled(): boolean { return ConversationToolReplyFlags.isEnabled(); }
-
-  async complete(context: ReplyContext, token?: CancellationToken): Promise<string> {
-    token?.throwIfCancelled();
-    const registry: ToolRegistry = ToolCatalog.createReadOnlyRegistry();
-    const messages: ChatMessage[] = this.classifier.buildReplyMessages(context, 'markdown');
-    const options: ToolLoopOptions = { callOptions: { cancellationToken: token } };
-    const loop: ToolLoop = new ToolLoop(new LlmClient());
-    const result: LlmCallResult = await loop.run(messages, registry, options);
-    token?.throwIfCancelled();
-    return result.text !== undefined ? result.text : '';
-  }
 
   /** 流式工具循环：最终回答逐字推送，工具轮只执行不产出正文。 */
   async stream(context: ReplyContext, sink: ReplyEventSink,

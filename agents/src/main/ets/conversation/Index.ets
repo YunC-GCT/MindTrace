@@ -8,6 +8,7 @@ export type {
 export {
   CHAT_TOOL_REPLY_ENABLED, ConversationToolReplyFlags,
 } from './ConversationToolReplyFlags';
+export { SettledReplyError } from './ConversationState';
 export {
   ConversationWorkflow,
 } from './ConversationWorkflow';
