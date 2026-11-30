@@ -37,9 +37,9 @@
 > **2026-11-07 补充（检索与判重质量线，不属于 P 阶段）**：RAG 已从「关键词检索」升级为五路混合召回——整句 FTS / 数学签名 / 词 OR / 短词 LIKE / 稠密向量，RRF 融合；稠密向量走本地 BGE 服务（`tools/embedding_service`，模型/端点未配置时自动退回词面）；向量头部差距 < 0.05 时做一次摘要重排，< 0.03 时追加一次 LLM 查询改写。回答前加 LLM 证据判定（`EvidencePolicy`：strict / balanced / expansive，默认 balanced），语料外负样本命中从 5/5 降到约 1/5（概率性）。写前判重升级为 L1 规则 + 向量兜底（0.75）+ LLM 三分类仲裁（same / supplement / different），supplement 照常写入并发 `action=append` 建议。状态：代码与真机探针已验证；学习模式与建议请求已接 UI（设置页 / toast）。v7 派生票：`ReviewWritePort` + `ReviewWriteStoreDao` + schema v23 `review_op` 已落（契约测试 5 条），`ReviewAgent` / `MathVideoAgent` 仍待做。A2A 快速整理已上线：文本入口短 prompt + 关闭 thinking，正常 4–6s；`INGEST_DEADLINE_MS` 90s→30s，草稿 deadline 35s→25s，超时只回一条回执；回执意图优先于 pick_card，App 内确认重复笔记会提示已复用，并给出「更新已有笔记 / 另存为新笔记 / 保留现状」三选一；inbox 补齐后有 toast，模型挂起时不再让用户等 90s。A2A 文本整理改为草稿确认：先生成 light 草稿并返回标题/学科/关键内容，用户回复「确认」才入库，「取消」丢弃；多题计划与图片计划也走逐题草稿确认，确认后回写进度；「整理成笔记」可用上一轮回答作为资料；草稿支持「详细一点 / 简洁一点 / 重新生成」；light 草稿为空/复述原文时自动改用 standard 重试；草稿 24h 过期。证据：`docs/research/agent-framework-layering-review-2026-11-02.md` §37–§54。
 
 > **2026-11-29 补充（RAG 证据链与 Agent 执行语义，不属于 P 阶段）**：
-> - #255 单段命中原文（`911fc145`）、#256 同篇多段（`c0768863`）、#257 向量离线时用词面/数学签名取证（`2abd5662`）：已实现并合入本地 `develop` `2d94b9e0`；#255/#256 有 SQLite 夹具与 Pura 90 单项，#257 有 Pura 90 1/1；未做真机 A2A。
-> - #258 首期 #259–#261（终态、整轮预算、取消/晚到结果）：已由 `08a24d34`、`25b4dec3` 实现；主机 gate/build 通过，真机未验收；#262/#263 路由与回答产物仍待做。
-> - 本地 `develop` 领先 `origin/develop` 6 个提交，未推送、未开 PR；2026-11-29 复跑 `agent-gate --all` 1395/0，`build-hsp-hap` 通过（需设置 `DEVECO_SDK_HOME`）。
+> - #255 单段命中原文（`911fc145`）、#256 同篇多段（`c0768863`）、#257 向量离线时用词面/数学签名取证（`2abd5662`）：已随 PR #265 合入 `develop`（合并提交 `a4bf563d`）；#255/#256 有 SQLite 夹具与 Pura 90 单项，#257 有 Pura 90 1/1；未做真机 A2A。
+> - #258 首期 #259–#261（终态、整轮预算、取消/晚到结果）：已由 `08a24d34`、`25b4dec3` 实现，并随 PR #265 合入 `develop`（合并提交 `a4bf563d`）；主机 gate/build 通过，真机未验收；#262/#263 路由与回答产物仍待做。
+> - PR #265 已合并，`develop` 为 `a4bf563d`；2026-11-29 复跑 `agent-gate --all` 1395/0，`build-hsp-hap` 通过（需设置 `DEVECO_SDK_HOME`）。
 > - 下一步：#264 补搜结果进入正式引用；#249 同章近邻/语料外判定；v2 拆分按 #236 做验收关票。
 
 ## 每阶段的完成定义 (DoD)
