@@ -207,4 +207,4 @@ _answer 里出现的 `[noteId=...]` 必须落在 citations 内_（现有 `saniti
 
 ### 合并状态（2026-11-29）
 
-#255 / #256 / #257 已合入本地 `develop` `2d94b9e0`（对应提交 `911fc145` / `c0768863` / `2abd5662`）；`origin/develop` 仍为 `b9781286`，未推送、未开 PR。2026-11-29 复跑 `agent-gate --all` 为 `PASS`（1395 通过、0 失败），`build-hsp-hap` 完成 common / agents HSP 与 entry / cardservice HAP。真机小艺 A2A 仍未验收；模拟器/端测结果不能替代真机。
+#255 / #256 / #257 已随 PR #265 合入 `develop`（合并提交 `a4bf563d`；对应提交 `911fc145` / `c0768863` / `2abd5662`）。2026-11-29 复跑 `agent-gate --all` 为 `PASS`（1395 通过、0 失败），`build-hsp-hap` 完成 common / agents HSP 与 entry / cardservice HAP。真机小艺 A2A 仍未验收；模拟器/端测结果不能替代真机。
